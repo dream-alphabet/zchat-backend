@@ -1,0 +1,15 @@
+package code.dream.zchat.config;
+
+import lombok.Data;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+@Data
+@Component
+@ConfigurationProperties(prefix = "app")
+public class AppConfig {
+    // websocket服务端口
+    private Integer wsPort;
+    // 文件存储目录
+    private String fileFolder;
+}

@@ -1,0 +1,94 @@
+package code.dream.zchat.websocket.utils;
+
+import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONUtil;
+import code.dream.zchat.entity.dto.SendMessageDto;
+import io.netty.channel.Channel;
+import io.netty.channel.group.ChannelGroup;
+import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
+import io.netty.util.AttributeKey;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 连接上下文工具
+ */
+@Slf4j
+@Component
+public class ChannelContextUtils {
+    /**
+     * 用户id属性键
+     */
+    private static final AttributeKey<String> USER_ID = AttributeKey.newInstance("userId");
+    /**
+     * 用户id与channel的映射关系
+     */
+    private static final ConcurrentHashMap<String, Channel> USER_CHANNELS = new ConcurrentHashMap<>();
+    /**
+     * 群id与channelGroup的映射关系
+     */
+    private static final ConcurrentHashMap<String, ChannelGroup> GROUP_CHANNELS = new ConcurrentHashMap<>();
+
+    /**
+     * 将用户连接加入上下文
+     * @param channel 连接
+     * @param userId 用户id
+     */
+    public void addChannel(Channel channel, String userId) {
+        // 设置连接的用户id
+        channel.attr(USER_ID).set(userId);
+        // 将用户id与channel的映射关系存入map中
+        USER_CHANNELS.put(userId, channel);
+        // TODO 将用户的群id与channelGroup的映射关系存入map中
+        // TODO 保存心跳
+        // TODO 发送ws初始化数据(离线消息, 联系人列表)
+        log.info("用户id: {}连接成功", userId);
+    }
+
+    /**
+     * 获取用户id
+     *
+     * @param channel 通道
+     * @return 用户id
+     */
+    public String getUserId(Channel channel) {
+        return channel.attr(USER_ID).get();
+    }
+
+    /**
+     * 将用户连接从上下文移除
+     *
+     * @param channel 连接
+     */
+    public void removeChannel(Channel channel) {
+        String userId = getUserId(channel);
+        if (!StringUtils.hasText(userId)) {
+            return;
+        }
+        // 将用户id与channel的映射关系从map中移除
+        Channel removed = USER_CHANNELS.remove(userId);
+        if (removed == null) {
+            return;
+        }
+        log.info("删除心跳: {}", userId);
+        // TODO 删除心跳
+        // TODO 更新用户下线时间
+    }
+
+    /**
+     * 发送消息
+     * @param sendMessageDto 发送消息
+     */
+    public void sendMessage(SendMessageDto sendMessageDto) {
+        String receiveUserId = sendMessageDto.getReceiveUserId();
+        if (StrUtil.isNotBlank(receiveUserId)) {
+            Channel channel = USER_CHANNELS.get(receiveUserId);
+            if (channel != null) {
+                channel.writeAndFlush(new TextWebSocketFrame(JSONUtil.toJsonStr(sendMessageDto)));
+            }
+        }
+    }
+}
