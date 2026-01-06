@@ -1,0 +1,71 @@
+package code.dream.zchat.utils;
+
+import code.dream.zchat.entity.enums.UserContactTypeEnum;
+import org.apache.commons.lang3.RandomStringUtils;
+import org.springframework.util.DigestUtils;
+
+import java.nio.charset.StandardCharsets;
+
+import static code.dream.zchat.entity.constants.Constants.GROUP_ID_LENGTH;
+import static code.dream.zchat.entity.constants.Constants.USER_ID_LENGTH;
+
+/**
+ * 字符串工具类
+ */
+public class StringTools {
+    private StringTools() {
+    }
+
+    /**
+     * 生成id
+     *
+     * @param prefix 前缀
+     * @return id
+     */
+    public static String generateID(String prefix, int length) {
+        return prefix + RandomStringUtils.randomNumeric(length);
+    }
+
+    /**
+     * 生成用户id
+     *
+     * @return 用户id
+     */
+    public static String getUserId() {
+        return generateID(UserContactTypeEnum.USER.getPrefix(), USER_ID_LENGTH);
+    }
+
+    /**
+     * 生成群聊id
+     *
+     * @return 群聊id
+     */
+    public static String getGroupId() {
+        return generateID(UserContactTypeEnum.GROUP.getPrefix(), GROUP_ID_LENGTH);
+    }
+
+    /**
+     * 字符串是否为空
+     *
+     * @param str 字符串
+     * @return 是否为空
+     */
+    public static boolean isEmpty(String str) {
+        if (str == null || str.isEmpty()) {
+            return true;
+        }
+        return str.trim().isEmpty();
+    }
+
+    /**
+     * md5加密
+     * @param str 待加密字符串
+     * @return 加密后字符串
+     */
+    public static String md5(String str) {
+        if (isEmpty(str)) {
+            return "";
+        }
+        return DigestUtils.md5DigestAsHex(str.getBytes(StandardCharsets.UTF_8));
+    }
+}

@@ -5,6 +5,6 @@ db:
   password: root
 # redis配置
 redis:
-  host: 192.168.92.130
+  host: 192.168.200.130
   port: 6379
-  password: "239856"
+  password: 239856

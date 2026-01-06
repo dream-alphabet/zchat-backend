@@ -63,7 +63,7 @@ public class NettyWebsocket implements Runnable {
                     // writerIdleTime 写超时时间，即服务器在多少时间内没有向客户端发送响应，就会触发写超时事件
                     // allIdleTime 所有超时时间，即服务器在多少时间内没有收到客户端的请求或向客户端发送响应，就会触发所有超时事件
                     // 6秒内没有收到客户端的请求，就会触发读超时事件，因为客户端发送心跳包的时间间隔是5秒
-                    pipeline.addLast(new IdleStateHandler(60, 0, 0, TimeUnit.SECONDS));
+                    pipeline.addLast(new IdleStateHandler(6, 0, 0, TimeUnit.SECONDS));
                     // 心跳超时处理器
                     pipeline.addLast(heartBeatHandler);
                     // 对websocket协议的支持
