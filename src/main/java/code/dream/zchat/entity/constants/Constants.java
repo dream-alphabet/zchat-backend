@@ -9,4 +9,8 @@ public class Constants {
     public static final String TOKEN_REDIS_KEY = "user:token:";
     // token过期时间(7天)
     public static final long TOKEN_EXPIRE_TIME = 60 * 60 * 24 * 7;
+    // 图形验证码redis key前缀
+    public static final String CAPTCHA_KEY = "captcha:";
+    // 图形验证码过期时间(3分钟)
+    public static final long CAPTCHA_EXPIRE_TIME = 3 * 60;
 }

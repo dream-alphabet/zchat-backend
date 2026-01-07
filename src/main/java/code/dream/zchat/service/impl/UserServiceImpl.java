@@ -50,6 +50,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         user.setPassword(StringTools.md5(registerReq.getPassword()));
         user.setCreateTime(System.currentTimeMillis());
         save(user);
+        // TODO 添加机器人好友
     }
 
     @Override
@@ -66,6 +67,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         if (!StringTools.md5(loginReq.getPassword()).equals(user.getPassword())) {
             throw new AppException("邮箱或密码错误");
         }
+        // TODO 查询redis中的心跳信息，判断是否已经在别处登录
         // 生成token并存入redis
         String token = UUID.randomUUID().toString();
         redisTemplate.opsForValue().set(TOKEN_REDIS_KEY + token, user.getUserId(), TOKEN_EXPIRE_TIME, TimeUnit.SECONDS);

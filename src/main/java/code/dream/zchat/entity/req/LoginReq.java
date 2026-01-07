@@ -19,4 +19,10 @@ public class LoginReq {
     @Size(min = 8, max = 20)
     @Schema(description = "密码")
     private String password;
+    @NotBlank
+    @Schema(description = "验证码key")
+    private String captchaKey;
+    @NotBlank
+    @Schema(description = "用户填写的验证码")
+    private String userCaptcha;
 }

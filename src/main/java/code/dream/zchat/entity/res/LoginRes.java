@@ -1,5 +1,6 @@
 package code.dream.zchat.entity.res;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 /**
@@ -7,5 +8,6 @@ import lombok.Data;
  */
 @Data
 public class LoginRes {
+    @Schema(description = "token登录凭证")
     private String token;
 }

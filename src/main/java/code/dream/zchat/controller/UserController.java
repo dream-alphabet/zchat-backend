@@ -2,19 +2,26 @@ package code.dream.zchat.controller;
 
 import code.dream.zchat.entity.req.LoginReq;
 import code.dream.zchat.entity.req.RegisterReq;
+import code.dream.zchat.entity.res.CaptchaRes;
 import code.dream.zchat.entity.res.LoginRes;
 import code.dream.zchat.entity.res.Result;
+import code.dream.zchat.exception.AppException;
 import code.dream.zchat.service.IUserService;
+import com.wf.captcha.ArithmeticCaptcha;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static code.dream.zchat.entity.constants.Constants.CAPTCHA_EXPIRE_TIME;
+import static code.dream.zchat.entity.constants.Constants.CAPTCHA_KEY;
 
 /**
  * 用户接口
@@ -27,10 +34,28 @@ import org.springframework.web.bind.annotation.RestController;
 @Validated
 public class UserController {
     private final IUserService userService;
+    private final StringRedisTemplate redisTemplate;
+
+    @GetMapping("/captcha")
+    @Operation(summary = "获取图形验证码")
+    public Result<CaptchaRes> getCaptcha() {
+        // 创建验证码，数字验证码
+        ArithmeticCaptcha captcha = new ArithmeticCaptcha(100, 48);
+        // 图形验证码结果
+        String result = captcha.text();
+        // 图形验证码(base64)
+        String captchaBase64 = captcha.toBase64();
+        // 图形验证码key
+        String captchaKey = UUID.randomUUID().toString();
+        // 存入redis
+        redisTemplate.opsForValue().set(CAPTCHA_KEY + captchaKey, result, CAPTCHA_EXPIRE_TIME, TimeUnit.SECONDS);
+        return Result.success(new CaptchaRes(captchaBase64, captchaKey));
+    }
 
     @PostMapping("/register")
     @Operation(summary = "注册")
     public Result<String> register(@Valid @RequestBody RegisterReq registerReq) {
+        verifyCaptcha(registerReq.getCaptchaKey(), registerReq.getUserCaptcha());
         userService.register(registerReq);
         return Result.success(null);
     }
@@ -38,7 +63,15 @@ public class UserController {
     @PostMapping("/login")
     @Operation(summary = "登录")
     public Result<LoginRes> login(@Valid @RequestBody LoginReq loginReq) {
+        verifyCaptcha(loginReq.getCaptchaKey(), loginReq.getUserCaptcha());
         LoginRes loginRes = userService.login(loginReq);
         return Result.success(loginRes);
+    }
+
+    // 校验验证码
+    private void verifyCaptcha(String captchaKey, String captchaValue) {
+        if (!captchaValue.equals(redisTemplate.opsForValue().get(CAPTCHA_KEY + captchaKey))) {
+            throw new AppException("验证码错误");
+        }
     }
 }
