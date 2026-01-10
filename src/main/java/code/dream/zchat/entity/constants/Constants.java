@@ -13,4 +13,6 @@ public class Constants {
     public static final String CAPTCHA_KEY = "captcha:";
     // 图形验证码过期时间(3分钟)
     public static final long CAPTCHA_EXPIRE_TIME = 3 * 60;
+    // token请求头名称
+    public static final String TOKEN_HEADER = "token";
 }

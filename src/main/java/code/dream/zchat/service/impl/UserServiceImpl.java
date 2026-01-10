@@ -1,5 +1,6 @@
 package code.dream.zchat.service.impl;
 
+import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.req.LoginReq;
 import code.dream.zchat.entity.req.RegisterReq;
@@ -70,7 +71,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         // TODO 查询redis中的心跳信息，判断是否已经在别处登录
         // 生成token并存入redis
         String token = UUID.randomUUID().toString();
-        redisTemplate.opsForValue().set(TOKEN_REDIS_KEY + token, user.getUserId(), TOKEN_EXPIRE_TIME, TimeUnit.SECONDS);
+        redisTemplate.opsForValue().set(TOKEN_REDIS_KEY + token, JSONUtil.toJsonStr(user), TOKEN_EXPIRE_TIME, TimeUnit.SECONDS);
         LoginRes loginRes = new LoginRes();
         loginRes.setToken(token);
         return loginRes;

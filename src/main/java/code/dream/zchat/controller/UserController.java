@@ -1,12 +1,15 @@
 package code.dream.zchat.controller;
 
+import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.req.LoginReq;
 import code.dream.zchat.entity.req.RegisterReq;
 import code.dream.zchat.entity.res.CaptchaRes;
 import code.dream.zchat.entity.res.LoginRes;
 import code.dream.zchat.entity.res.Result;
 import code.dream.zchat.exception.AppException;
+import code.dream.zchat.interceptor.AllowPass;
 import code.dream.zchat.service.IUserService;
+import code.dream.zchat.utils.UserContextUtils;
 import com.wf.captcha.ArithmeticCaptcha;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -36,6 +39,7 @@ public class UserController {
     private final IUserService userService;
     private final StringRedisTemplate redisTemplate;
 
+    @AllowPass
     @GetMapping("/captcha")
     @Operation(summary = "获取图形验证码")
     public Result<CaptchaRes> getCaptcha() {
@@ -52,6 +56,7 @@ public class UserController {
         return Result.success(new CaptchaRes(captchaBase64, captchaKey));
     }
 
+    @AllowPass
     @PostMapping("/register")
     @Operation(summary = "注册")
     public Result<String> register(@Valid @RequestBody RegisterReq registerReq) {
@@ -60,12 +65,20 @@ public class UserController {
         return Result.success(null);
     }
 
+    @AllowPass
     @PostMapping("/login")
     @Operation(summary = "登录")
     public Result<LoginRes> login(@Valid @RequestBody LoginReq loginReq) {
         verifyCaptcha(loginReq.getCaptchaKey(), loginReq.getUserCaptcha());
         LoginRes loginRes = userService.login(loginReq);
         return Result.success(loginRes);
+    }
+
+    @GetMapping("/userInfo")
+    @Operation(summary = "获取当前用户信息")
+    public Result<User> getUserInfo() {
+        User user = UserContextUtils.getUser();
+        return Result.success(user);
     }
 
     // 校验验证码

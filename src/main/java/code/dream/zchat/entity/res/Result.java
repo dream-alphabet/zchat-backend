@@ -14,7 +14,7 @@ import java.io.Serializable;
 @Schema(description = "统一返回结果")
 public class Result<T> implements Serializable {
     @Schema(description = "状态码：200成功，其他失败")
-    private Integer code; // 状态码：1成功，0为失败
+    private Integer code; // 状态码：200成功，其他失败
     @Schema(description = "成功或错误信息")
     private String msg; // 成功或错误信息
     @Schema(description = "数据")
