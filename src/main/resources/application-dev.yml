@@ -8,3 +8,11 @@ redis:
   host: 192.168.200.130
   port: 6379
   password: 239856
+# 应用相关设置
+app:
+  # web服务端口
+  web-port: 8080
+  # websocket服务端口
+  ws-port: 8081
+  # 文件存储目录
+  file-folder: D:/code/projects/zchat/files

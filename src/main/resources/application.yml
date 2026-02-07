@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: ${app.web-port}
 
 spring:
   application:
@@ -55,11 +55,12 @@ springdoc:
     # 接口排序规则
     operations-sorter: alpha
   api-docs:
-    # 配置api-docs的访问路径,默认为/v3/api-docs
+    # 配置api-docs的访问路径,访问这个路径会返回openapi数据(json格式)
     path: /v3/api-docs
 
+# 应用相关设置
 app:
   # websocket服务端口
-  ws-port: 8081
+  ws-port: ${app.ws-port}
   # 文件存储目录
-  file-folder: D:/code/projects/zchat/files
+  file-folder: ${app.file-folder}

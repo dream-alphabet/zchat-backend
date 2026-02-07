@@ -7,11 +7,11 @@ import lombok.Data;
 import java.io.Serializable;
 
 /**
- * 后端统一返回结果
+ * 统一响应结果
  * @param <T> 响应数据类型
  */
 @Data
-@Schema(description = "统一返回结果")
+@Schema(description = "统一响应结果")
 public class Result<T> implements Serializable {
     @Schema(description = "状态码：200成功，其他失败")
     private Integer code; // 状态码：200成功，其他失败
