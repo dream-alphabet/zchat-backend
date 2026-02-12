@@ -2,9 +2,9 @@ package code.dream.zchat.service.impl;
 
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.po.User;
-import code.dream.zchat.entity.req.LoginReq;
-import code.dream.zchat.entity.req.RegisterReq;
-import code.dream.zchat.entity.res.LoginRes;
+import code.dream.zchat.entity.req.user.LoginReq;
+import code.dream.zchat.entity.req.user.RegisterReq;
+import code.dream.zchat.entity.res.user.LoginRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.service.IUserService;

@@ -1,10 +1,10 @@
 package code.dream.zchat.controller;
 
 import code.dream.zchat.entity.po.User;
-import code.dream.zchat.entity.req.LoginReq;
-import code.dream.zchat.entity.req.RegisterReq;
-import code.dream.zchat.entity.res.CaptchaRes;
-import code.dream.zchat.entity.res.LoginRes;
+import code.dream.zchat.entity.req.user.LoginReq;
+import code.dream.zchat.entity.req.user.RegisterReq;
+import code.dream.zchat.entity.res.user.CaptchaRes;
+import code.dream.zchat.entity.res.user.LoginRes;
 import code.dream.zchat.entity.res.Result;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.interceptor.AllowPass;

@@ -1,16 +1,18 @@
 package code.dream.zchat.entity.enums;
 
+import lombok.AllArgsConstructor;
 import lombok.Getter;
-import lombok.RequiredArgsConstructor;
 
 /**
  * 联系人类型枚举
  */
 @Getter
-@RequiredArgsConstructor
+@AllArgsConstructor
 public enum UserContactTypeEnum {
-    USER("U", "用户"), GROUP("G", "群聊");
+    USER(0, "U", "用户"), GROUP(1, "G", "群聊");
 
+    // 类型值
+    private final Integer type;
     // 前缀
     private final String prefix;
     // 描述

@@ -1,4 +1,4 @@
-package code.dream.zchat.entity.res;
+package code.dream.zchat.entity.res.user;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
