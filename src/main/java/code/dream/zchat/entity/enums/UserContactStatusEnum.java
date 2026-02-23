@@ -16,6 +16,6 @@ public enum UserContactStatusEnum {
     BLOCK(4, "已拉黑好友"),
     BE_BLOCKED(5, "被好友拉黑");
 
-    private final int status;
+    private final Integer status;
     private final String desc;
 }

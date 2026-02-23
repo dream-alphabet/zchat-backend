@@ -1,7 +1,7 @@
 package code.dream.zchat.controller;
 
 import code.dream.zchat.entity.enums.ResponseCodeEnum;
-import code.dream.zchat.entity.res.Result;
+import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.exception.AppException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;

@@ -12,13 +12,14 @@ public class Knife4jConfig {
     public OpenAPI openAPI(){
         return new OpenAPI()
                 // 接口文档标题
-                .info(new Info().title("ZChat API接口文档")
+                .info(new Info()
+                        // 接口文档标题
+                        .title("ZChat API接口文档")
                         // 接口文档简介
                         .description("ZChat API接口文档")
                         // 接口文档版本
                         .version("v1.0.0")
                         // 开发者联系方式
-                        .contact(new Contact().name("dream")
-                                .email("2985984726@qq.com")));
+                        .contact(new Contact().name("dream").email("2985984726@qq.com")));
     }
 }

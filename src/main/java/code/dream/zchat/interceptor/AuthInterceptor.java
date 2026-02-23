@@ -36,7 +36,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         // 从请求头中获取token
         String token = request.getHeader(TOKEN_HEADER);
         log.info("登录校验, token: {}", token);
-        boolean allowPass = hasAllowPass(handlerMethod);
+        boolean allowPass = canAllowPass(handlerMethod);
         // token为空根据是否有AllowPass注解返回
         if (StringTools.isEmpty(token)) {
             if (!allowPass) {
@@ -72,8 +72,8 @@ public class AuthInterceptor implements HandlerInterceptor {
         UserContextUtils.removeUser();
     }
 
-    // 判断是否含有@AllowPass注解
-    private boolean hasAllowPass(HandlerMethod handlerMethod) {
+    // 判断是否可以放行
+    private boolean canAllowPass(HandlerMethod handlerMethod) {
         // 获取方法上的注解
         AllowPass methodAllowPass = handlerMethod.getMethodAnnotation(AllowPass.class);
         // 如果方法上有@AllowPass注解

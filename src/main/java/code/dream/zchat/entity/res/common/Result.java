@@ -1,4 +1,4 @@
-package code.dream.zchat.entity.res;
+package code.dream.zchat.entity.res.common;
 
 import code.dream.zchat.entity.enums.ResponseCodeEnum;
 import io.swagger.v3.oas.annotations.media.Schema;

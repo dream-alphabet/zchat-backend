@@ -5,7 +5,7 @@ import code.dream.zchat.entity.req.user.LoginReq;
 import code.dream.zchat.entity.req.user.RegisterReq;
 import code.dream.zchat.entity.res.user.CaptchaRes;
 import code.dream.zchat.entity.res.user.LoginRes;
-import code.dream.zchat.entity.res.Result;
+import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.interceptor.AllowPass;
 import code.dream.zchat.service.IUserService;

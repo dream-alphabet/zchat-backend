@@ -1,18 +1,23 @@
 package code.dream.zchat.controller;
 
-import code.dream.zchat.entity.res.Result;
+import code.dream.zchat.entity.req.contact.ApplyListReq;
+import code.dream.zchat.entity.req.contact.HandleApplyReq;
+import code.dream.zchat.entity.req.contact.SendApplyReq;
+import code.dream.zchat.entity.res.common.PageRes;
+import code.dream.zchat.entity.res.common.Result;
+import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
+import code.dream.zchat.service.IUserContactApplyService;
 import code.dream.zchat.service.IUserContactService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 /**
  * 联系人接口
@@ -25,18 +30,40 @@ import org.springframework.web.bind.annotation.RestController;
 @Validated
 public class ContactController {
     private final IUserContactService userContactService;
+    private final IUserContactApplyService userContactApplyService;
 
     @GetMapping("/searchExist")
     @Operation(summary = "查询用户/群组是否存在")
-    public Result<Boolean> searchExist(@NotEmpty @RequestParam String keyword) {
+    public Result<Boolean> searchExist(@Schema(description = "搜索关键词") @NotEmpty @RequestParam String keyword) {
         boolean result = userContactService.searchExist(keyword);
         return Result.success(result);
     }
 
     @GetMapping("/contactInfo")
-    @Operation(summary = "获取用户/群组信息")
-    public Result<ContactInfoRes> getContactInfo(@NotEmpty @RequestParam String contactId) {
+    @Operation(summary = "获取联系人(用户/群组)信息")
+    public Result<ContactInfoRes> getContactInfo(@Schema(description = "联系人id") @NotEmpty @RequestParam String contactId) {
         ContactInfoRes result = userContactService.getContactInfo(contactId);
         return Result.success(result);
+    }
+
+    @PostMapping("/sendApply")
+    @Operation(summary = "发送添加朋友申请(用户/群聊)")
+    public Result<String> sendApply(@Valid @RequestBody SendApplyReq sendApplyReq) {
+        userContactService.sendApply(sendApplyReq);
+        return Result.success("发送成功");
+    }
+
+    @GetMapping("/apply")
+    @Operation(summary = "获取联系人申请列表")
+    public Result<PageRes<ContactApplyRes>> getApplyList(@Valid ApplyListReq applyListReq) {
+        PageRes<ContactApplyRes> result = userContactApplyService.getApplyList(applyListReq);
+        return Result.success(result);
+    }
+
+    @GetMapping("/apply/handle")
+    @Operation(summary = "处理联系人申请")
+    public Result<String> handleApply(@Valid HandleApplyReq handleApplyReq) {
+        userContactService.handleApply(handleApplyReq);
+        return Result.success("处理成功");
     }
 }
