@@ -7,6 +7,7 @@ import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
+import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.service.IUserContactApplyService;
 import code.dream.zchat.service.IUserContactService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -14,10 +15,13 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
 
 /**
  * 联系人接口
@@ -65,5 +69,14 @@ public class ContactController {
     public Result<String> handleApply(@Valid HandleApplyReq handleApplyReq) {
         userContactService.handleApply(handleApplyReq);
         return Result.success("处理成功");
+    }
+
+    @GetMapping("/list")
+    @Operation(summary = "获取联系人列表")
+    public Result<List<UserContactRes>> getContactList(
+            @NotNull @Schema(description = "联系人类型") @RequestParam Integer contactType
+    ) {
+        List<UserContactRes> list = userContactService.getContactList(contactType);
+        return Result.success(list);
     }
 }

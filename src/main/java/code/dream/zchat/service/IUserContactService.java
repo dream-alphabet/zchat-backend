@@ -4,7 +4,10 @@ import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
+import code.dream.zchat.entity.res.contact.UserContactRes;
 import com.baomidou.mybatisplus.extension.service.IService;
+
+import java.util.List;
 
 /**
  * <p>
@@ -22,4 +25,6 @@ public interface IUserContactService extends IService<UserContact> {
     void sendApply(SendApplyReq sendApplyReq);
 
     void handleApply(HandleApplyReq handleApplyReq);
+
+    List<UserContactRes> getContactList(Integer contactType);
 }

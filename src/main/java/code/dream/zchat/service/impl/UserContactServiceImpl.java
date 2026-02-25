@@ -1,5 +1,6 @@
 package code.dream.zchat.service.impl;
 
+import code.dream.zchat.entity.enums.JoinTypeEnum;
 import code.dream.zchat.entity.enums.UserContactApplyStatusEnum;
 import code.dream.zchat.entity.enums.UserContactStatusEnum;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
@@ -10,6 +11,7 @@ import code.dream.zchat.entity.po.UserContactApply;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
+import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.GroupMapper;
 import code.dream.zchat.mapper.UserContactApplyMapper;
@@ -17,11 +19,14 @@ import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.service.IUserContactService;
 import code.dream.zchat.utils.UserContextUtils;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
 
 /**
  * <p>
@@ -92,20 +97,54 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (userContact != null && UserContactStatusEnum.BE_BLOCKED.getStatus().equals(userContact.getStatus())) {
             throw new AppException("您已被该用户拉黑");
         }
-        // TODO 如果已经发送过申请，更新信息而不是新增记录
-        // TODO 如果联系人的加入类型是直接添加，直接添加为联系人
+        // 如果联系人的加入类型是直接添加，直接添加为联系人
+        if (contactTypeEnum == UserContactTypeEnum.USER) {
+            User contact = userMapper.selectById(contactId);
+            if (JoinTypeEnum.DIRECT_ADD.getType().equals(contact.getJoinType())) {
+                addContact(currUserId, contactId, contactTypeEnum.getType());
+                return;
+            }
+        } else if (contactTypeEnum == UserContactTypeEnum.GROUP) {
+            Group group = groupMapper.selectById(contactId);
+            if (JoinTypeEnum.DIRECT_ADD.getType().equals(group.getJoinType())) {
+                addContact(currUserId, contactId, contactTypeEnum.getType());
+                return;
+            }
+        }
         Long sendTime = System.currentTimeMillis();
-        // 发送添加申请
-        UserContactApply apply = new UserContactApply();
-        apply.setApplyUserId(currUserId);
-        // TODO 如果联系人是群聊，接收用户id应该是群主
-        apply.setReceiveUserId(contactId);
-        apply.setContactId(contactId);
-        apply.setContactType(contactTypeEnum.getType());
-        apply.setApplyInfo(sendApplyReq.getApplyInfo());
-        apply.setApplyTime(sendTime);
-        userContactApplyMapper.insert(apply);
-        // TODO ws发送申请消息
+        LambdaQueryWrapper<UserContactApply> queryWrapper = new LambdaQueryWrapper<>();
+        queryWrapper.eq(UserContactApply::getContactId, contactId);
+        queryWrapper.eq(UserContactApply::getApplyUserId, currUserId);
+        UserContactApply existApply = userContactApplyMapper.selectOne(queryWrapper);
+        // 如果已经发送过申请，更新信息而不是新增记录
+        if (existApply != null) {
+            LambdaUpdateWrapper<UserContactApply> updateWrapper = new LambdaUpdateWrapper<>();
+            // 修改状态为待处理
+            updateWrapper.set(UserContactApply::getStatus, UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+            // 更新申请信息
+            updateWrapper.set(UserContactApply::getApplyInfo, sendApplyReq.getApplyInfo());
+            updateWrapper.set(UserContactApply::getApplyTime, sendTime);
+            updateWrapper.set(UserContactApply::getHandleTime, null);
+            updateWrapper.eq(UserContactApply::getApplyId, existApply.getApplyId());
+            userContactApplyMapper.update(updateWrapper);
+        } else {
+            // 新增申请
+            UserContactApply apply = new UserContactApply();
+            apply.setApplyUserId(currUserId);
+            // 如果联系人是群聊，接收用户id应该是群主
+            if (contactTypeEnum == UserContactTypeEnum.GROUP) {
+                Group group = groupMapper.selectById(contactId);
+                apply.setReceiveUserId(group.getGroupOwnerId());
+            } else if (contactTypeEnum == UserContactTypeEnum.USER) {
+                apply.setReceiveUserId(contactId);
+            }
+            apply.setContactId(contactId);
+            apply.setContactType(contactTypeEnum.getType());
+            apply.setApplyInfo(sendApplyReq.getApplyInfo());
+            apply.setApplyTime(sendTime);
+            userContactApplyMapper.insert(apply);
+        }
+        // TODO 向接收方发送申请消息
     }
 
     @Override
@@ -144,9 +183,65 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             Integer contactType = apply.getContactType();
             String applyUserId = apply.getApplyUserId();
             String contactId = apply.getContactId();
-            UserContact userContact = new UserContact();
-            userContact.setUserId(applyUserId);
-            userContact.setContactId(contactId);
+            addContact(applyUserId, contactId, contactType);
+        }
+    }
+
+    @Override
+    public List<UserContactRes> getContactList(Integer contactType) {
+        // 参数校验
+        UserContactTypeEnum typeEnum = UserContactTypeEnum.getByType(contactType);
+        if (typeEnum == null) {
+            throw new AppException("联系人类型无效");
+        }
+        // 当前用户
+        User user = UserContextUtils.getUser();
+        // 构建查询条件
+        LambdaQueryWrapper<UserContact> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(UserContact::getContactType, contactType);
+        wrapper.eq(UserContact::getUserId, user.getUserId());
+        wrapper.eq(UserContact::getStatus, UserContactStatusEnum.FRIEND.getStatus());
+        List<UserContact> list = list(wrapper);
+        return list.stream().map(item -> {
+            String contactId = item.getContactId();
+            String contactName = "";
+            if (typeEnum == UserContactTypeEnum.USER) {
+                User contact = userMapper.selectById(contactId);
+                if (contact != null) {
+                    contactName = contact.getNickname();
+                }
+            } else if (typeEnum == UserContactTypeEnum.GROUP) {
+                Group group = groupMapper.selectById(contactId);
+                if (group != null) {
+                    contactName = group.getGroupName();
+                }
+            }
+            UserContactRes res = new UserContactRes();
+            res.setContactId(contactId);
+            res.setContactName(contactName);
+            return res;
+        }).toList();
+    }
+
+    // 添加联系人
+    private void addContact(String applyUserId, String contactId, Integer contactType) {
+        long now = System.currentTimeMillis();
+        UserContact userContact = new UserContact();
+        userContact.setUserId(applyUserId);
+        userContact.setContactId(contactId);
+        userContact.setContactType(contactType);
+        userContact.setStatus(UserContactStatusEnum.FRIEND.getStatus());
+        userContact.setCreateTime(now);
+        userContact.setUpdateTime(now);
+        // 如果为0说明是第一次添加为好友，大于0说明之前有添加过
+        if (updateStatus(userContact) <= 0) {
+            userContactMapper.insert(userContact);
+        }
+        // 如果是好友类型，则两边都需要添加联系人
+        if (UserContactTypeEnum.USER.getType().equals(contactType)) {
+            userContact = new UserContact();
+            userContact.setUserId(contactId);
+            userContact.setContactId(applyUserId);
             userContact.setContactType(contactType);
             userContact.setStatus(UserContactStatusEnum.FRIEND.getStatus());
             userContact.setCreateTime(now);
@@ -154,22 +249,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             if (updateStatus(userContact) <= 0) {
                 userContactMapper.insert(userContact);
             }
-            // 如果是好友类型，则两边都需要添加联系人
-            if (UserContactTypeEnum.USER.getType().equals(contactType)) {
-                userContact = new UserContact();
-                userContact.setUserId(contactId);
-                userContact.setContactId(applyUserId);
-                userContact.setContactType(contactType);
-                userContact.setStatus(UserContactStatusEnum.FRIEND.getStatus());
-                userContact.setCreateTime(now);
-                userContact.setUpdateTime(now);
-                if (updateStatus(userContact) <= 0) {
-                    userContactMapper.insert(userContact);
-                }
-            }
-            // TODO 向申请发送方发送申请通过消息
-            // TODO 添加联系人，发送打招呼消息
         }
+        // TODO 向申请方发送添加成功消息
+        // TODO 发送打招呼消息
     }
 
     // 更新联系人状态
