@@ -2,20 +2,19 @@ package code.dream.zchat.interceptor;
 
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.po.User;
+import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Component;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import static code.dream.zchat.entity.constants.Constants.TOKEN_HEADER;
-import static code.dream.zchat.entity.constants.Constants.TOKEN_REDIS_KEY;
 
 /**
  * 鉴权拦截器
@@ -24,7 +23,7 @@ import static code.dream.zchat.entity.constants.Constants.TOKEN_REDIS_KEY;
 @Component
 @RequiredArgsConstructor
 public class AuthInterceptor implements HandlerInterceptor {
-    private final StringRedisTemplate redisTemplate;
+    private final RedisUtils redisUtils;
 
     @Override
     public boolean preHandle(@NonNull HttpServletRequest request, @NonNull HttpServletResponse response, @NonNull Object handler) {
@@ -44,7 +43,7 @@ public class AuthInterceptor implements HandlerInterceptor {
             }
             return allowPass;
         }
-        String userInfo = redisTemplate.opsForValue().get(TOKEN_REDIS_KEY + token);
+        String userInfo = redisUtils.getUserInfo(token);
         if (StringTools.isEmpty(userInfo)) {
             if (!allowPass) {
                 response.setStatus(401);

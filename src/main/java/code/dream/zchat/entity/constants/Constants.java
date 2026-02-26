@@ -15,4 +15,8 @@ public class Constants {
     public static final long CAPTCHA_EXPIRE_TIME = 3 * 60;
     // token请求头名称
     public static final String TOKEN_HEADER = "token";
+    // ws心跳的redis key前缀
+    public static final String HEARTBEAT_KEY = "ws:heartbeat:";
+    // 心跳过期时间(6秒)
+    public static final long HEARTBEAT_EXPIRE_TIME = 6;
 }

@@ -3,10 +3,12 @@ package code.dream.zchat.websocket.utils;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.dto.SendMessageDto;
+import code.dream.zchat.utils.RedisUtils;
 import io.netty.channel.Channel;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.util.AttributeKey;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -18,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class ChannelContextUtils {
     /**
      * 用户id属性键
@@ -32,6 +35,8 @@ public class ChannelContextUtils {
      */
     private static final ConcurrentHashMap<String, ChannelGroup> GROUP_CHANNELS = new ConcurrentHashMap<>();
 
+    private final RedisUtils redisUtils;
+
     /**
      * 将用户连接加入上下文
      * @param channel 连接
@@ -43,8 +48,10 @@ public class ChannelContextUtils {
         // 将用户id与channel的映射关系存入map中
         USER_CHANNELS.put(userId, channel);
         // TODO 将用户的群id与channelGroup的映射关系存入map中
-        // TODO 保存心跳
-        // TODO 发送ws初始化数据(离线消息, 联系人列表)
+        // 保存心跳
+        redisUtils.saveHeartbeat(userId);
+        // TODO 更新用户最后一次登录时间
+        // TODO 发送ws初始化数据(离线消息)
         log.info("用户id: {}连接成功", userId);
     }
 
@@ -74,7 +81,8 @@ public class ChannelContextUtils {
             return;
         }
         log.info("删除心跳: {}", userId);
-        // TODO 删除心跳
+        // 删除心跳
+        redisUtils.removeHeartbeat(userId);
         // TODO 更新用户下线时间
     }
 

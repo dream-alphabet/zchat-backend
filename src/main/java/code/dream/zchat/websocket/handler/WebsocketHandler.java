@@ -1,7 +1,9 @@
 package code.dream.zchat.websocket.handler;
 
 import cn.hutool.json.JSONUtil;
-import code.dream.zchat.entity.dto.SendMessageDto;
+import code.dream.zchat.entity.po.User;
+import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -22,6 +24,7 @@ import org.springframework.util.StringUtils;
 @ChannelHandler.Sharable
 public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketFrame> {
     private final ChannelContextUtils channelContextUtils;
+    private final RedisUtils redisUtils;
 
     // 连接成功时(客户端连接时)调用
     @Override
@@ -41,10 +44,8 @@ public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketF
         String userId = channelContextUtils.getUserId(ctx.channel());
         String message = textWebSocketFrame.text();
         log.info("接收用户id为{}的消息: {}", userId, message);
-        // TODO 保存心跳，只要用户发送消息
-        // redisComponent.setUserHeartbeat(userId);
-        SendMessageDto sendMessageDto = JSONUtil.toBean(message, SendMessageDto.class);
-        channelContextUtils.sendMessage(sendMessageDto);
+        // 保存心跳，只要用户发送消息
+        redisUtils.saveHeartbeat(userId);
     }
 
     @Override
@@ -60,8 +61,16 @@ public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketF
                 ctx.channel().close();
                 return;
             }
-            // TODO 检查token是否有效
-            channelContextUtils.addChannel(ctx.channel(), token);
+            // 检查token是否有效
+            String userInfo = redisUtils.getUserInfo(token);
+            if (StringTools.isEmpty(userInfo)) {
+                log.info("获取用户信息失败，关闭连接");
+                ctx.channel().close();
+                return;
+            }
+            // 解析userInfo
+            User user = JSONUtil.toBean(userInfo, User.class);
+            channelContextUtils.addChannel(ctx.channel(), user.getUserId());
         }
     }
 
