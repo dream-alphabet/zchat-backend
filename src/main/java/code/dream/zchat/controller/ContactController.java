@@ -52,9 +52,9 @@ public class ContactController {
 
     @PostMapping("/sendApply")
     @Operation(summary = "发送添加朋友申请(用户/群聊)")
-    public Result<String> sendApply(@Valid @RequestBody SendApplyReq sendApplyReq) {
-        userContactService.sendApply(sendApplyReq);
-        return Result.success("发送成功");
+    public Result<Integer> sendApply(@Valid @RequestBody SendApplyReq sendApplyReq) {
+        Integer joinType = userContactService.sendApply(sendApplyReq);
+        return Result.success(joinType);
     }
 
     @GetMapping("/apply")

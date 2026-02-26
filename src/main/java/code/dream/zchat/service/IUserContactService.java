@@ -22,7 +22,7 @@ public interface IUserContactService extends IService<UserContact> {
 
     ContactInfoRes getContactInfo(String contactId);
 
-    void sendApply(SendApplyReq sendApplyReq);
+    Integer sendApply(SendApplyReq sendApplyReq);
 
     void handleApply(HandleApplyReq handleApplyReq);
 

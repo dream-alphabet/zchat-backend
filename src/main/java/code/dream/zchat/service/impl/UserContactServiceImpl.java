@@ -4,20 +4,15 @@ import code.dream.zchat.entity.enums.JoinTypeEnum;
 import code.dream.zchat.entity.enums.UserContactApplyStatusEnum;
 import code.dream.zchat.entity.enums.UserContactStatusEnum;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
-import code.dream.zchat.entity.po.Group;
-import code.dream.zchat.entity.po.User;
-import code.dream.zchat.entity.po.UserContact;
-import code.dream.zchat.entity.po.UserContactApply;
+import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.exception.AppException;
-import code.dream.zchat.mapper.GroupMapper;
-import code.dream.zchat.mapper.UserContactApplyMapper;
-import code.dream.zchat.mapper.UserContactMapper;
-import code.dream.zchat.mapper.UserMapper;
+import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IUserContactService;
+import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -43,6 +38,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
     private final GroupMapper groupMapper;
     private final UserContactMapper userContactMapper;
     private final UserContactApplyMapper userContactApplyMapper;
+    private final ChatSessionMapper chatSessionMapper;
+    private final ChatSessionUserMapper chatSessionUserMapper;
 
     @Override
     public boolean searchExist(String keyword) {
@@ -70,7 +67,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
     }
 
     @Override
-    public void sendApply(SendApplyReq sendApplyReq) {
+    @Transactional
+    public Integer sendApply(SendApplyReq sendApplyReq) {
         // 当前用户
         User currUser = UserContextUtils.getUser();
         String currUserId = currUser.getUserId();
@@ -102,13 +100,13 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             User contact = userMapper.selectById(contactId);
             if (JoinTypeEnum.DIRECT_ADD.getType().equals(contact.getJoinType())) {
                 addContact(currUserId, contactId, contactTypeEnum.getType());
-                return;
+                return JoinTypeEnum.DIRECT_ADD.getType();
             }
         } else if (contactTypeEnum == UserContactTypeEnum.GROUP) {
             Group group = groupMapper.selectById(contactId);
             if (JoinTypeEnum.DIRECT_ADD.getType().equals(group.getJoinType())) {
                 addContact(currUserId, contactId, contactTypeEnum.getType());
-                return;
+                return JoinTypeEnum.DIRECT_ADD.getType();
             }
         }
         Long sendTime = System.currentTimeMillis();
@@ -145,6 +143,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             userContactApplyMapper.insert(apply);
         }
         // TODO 向接收方发送申请消息
+        return JoinTypeEnum.NEED_CHECK.getType();
     }
 
     @Override
@@ -250,6 +249,38 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
                 userContactMapper.insert(userContact);
             }
         }
+        // 会话id
+        String sessionId = "";
+        // 先生成会话id
+        if (UserContactTypeEnum.USER.getType().equals(contactType)) {
+            sessionId = StringTools.getChatSessionId(new String[]{applyUserId, contactId});
+        } else if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
+            sessionId = StringTools.getGroupChatSessionId(contactId);
+        }
+        // 会话id不能为空
+        if (StringTools.isEmpty(sessionId)) {
+            throw new AppException("会话生成失败");
+        }
+        ChatSession session = new ChatSession();
+        session.setSessionId(sessionId);
+        chatSessionMapper.insert(session);
+        // 添加用户和会话的关系
+        String contactName = getContactName(contactId, contactType);
+        ChatSessionUser applySessionUser = new ChatSessionUser();
+        applySessionUser.setUserId(applyUserId);
+        applySessionUser.setContactId(contactId);
+        applySessionUser.setSessionId(sessionId);
+        applySessionUser.setContactName(contactName);
+        chatSessionUserMapper.insert(applySessionUser);
+        if (UserContactTypeEnum.USER.getType().equals(contactType)) {
+            User applyUser = userMapper.selectById(applyUserId);
+            ChatSessionUser receiveSessionUser = new ChatSessionUser();
+            receiveSessionUser.setUserId(contactId);
+            receiveSessionUser.setContactId(applyUserId);
+            receiveSessionUser.setSessionId(sessionId);
+            receiveSessionUser.setContactName(applyUser.getNickname());
+            chatSessionUserMapper.insert(receiveSessionUser);
+        }
         // TODO 向申请方发送添加成功消息
         // TODO 发送打招呼消息
     }
@@ -262,6 +293,23 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         updateWrapper.eq(UserContact::getUserId, userContact.getUserId());
         updateWrapper.eq(UserContact::getContactId, userContact.getContactId());
         return userContactMapper.update(updateWrapper);
+    }
+
+    // 获取联系人名称
+    private String getContactName(String contactId, Integer contactType) {
+        if (UserContactTypeEnum.USER.getType().equals(contactType)) {
+            User user = userMapper.selectById(contactId);
+            if (user == null) {
+                throw new AppException("用户信息不存在");
+            }
+            return user.getNickname();
+        } else if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
+            Group group = groupMapper.selectById(contactId);
+            if (group == null) {
+                throw new AppException("群聊信息不存在");
+            }
+        }
+        return null;
     }
 
     private ContactInfoRes getUserContactInfo(User contact) {

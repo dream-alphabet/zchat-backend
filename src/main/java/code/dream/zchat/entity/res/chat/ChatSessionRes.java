@@ -1,0 +1,20 @@
+package code.dream.zchat.entity.res.chat;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import lombok.Data;
+
+@Data
+public class ChatSessionRes {
+    @Schema(description = "会话id")
+    private String sessionId;
+    @Schema(description = "联系人id")
+    private String contactId;
+    @Schema(description = "联系人类型")
+    private Integer contactType;
+    @Schema(description = "联系人名称")
+    private String contactName;
+    @Schema(description = "最后一条消息")
+    private String lastMessage;
+    @Schema(description = "最后接受消息时间(时间戳毫秒)")
+    private Long lastReceiveTime;
+}

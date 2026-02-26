@@ -5,6 +5,7 @@ import org.apache.commons.lang3.RandomStringUtils;
 import org.springframework.util.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 import static code.dream.zchat.entity.constants.Constants.GROUP_ID_LENGTH;
 import static code.dream.zchat.entity.constants.Constants.USER_ID_LENGTH;
@@ -42,6 +43,27 @@ public class StringTools {
      */
     public static String getGroupId() {
         return generateID(UserContactTypeEnum.GROUP.getPrefix(), GROUP_ID_LENGTH);
+    }
+
+    /**
+     * 生成私聊会话id
+     *
+     * @param userIds 双方用户id
+     * @return 私聊会话id
+     */
+    public static String getChatSessionId(String[] userIds) {
+        Arrays.sort(userIds);
+        return md5(String.join("", userIds));
+    }
+
+    /**
+     * 生成群聊会话id
+     *
+     * @param groupId 群聊id
+     * @return 群聊会话id
+     */
+    public static String getGroupChatSessionId(String groupId) {
+        return md5(groupId);
     }
 
     /**
