@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.ChatSessionUserMapper">
-
+    <select id="getSessionList" resultType="code.dream.zchat.entity.res.chat.ChatSessionRes"
+            parameterType="java.lang.String">
+        SELECT csu.*,
+               cs.last_message,
+               cs.last_receive_time,
+               CASE
+                   WHEN LEFT(csu.contact_id, 1) = 'U' THEN 0
+                   WHEN LEFT(csu.contact_id, 1) = 'G' THEN 1
+                   END AS contact_type
+        FROM chat_session_user csu
+                 LEFT JOIN chat_session cs ON csu.session_id = cs.session_id
+        WHERE csu.user_id = #{userId};
+    </select>
 </mapper>

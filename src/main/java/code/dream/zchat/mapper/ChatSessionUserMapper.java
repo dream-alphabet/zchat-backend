@@ -1,7 +1,10 @@
 package code.dream.zchat.mapper;
 
 import code.dream.zchat.entity.po.ChatSessionUser;
+import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+
+import java.util.List;
 
 /**
  * <p>
@@ -12,5 +15,5 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
  * @since 2026-02-25
  */
 public interface ChatSessionUserMapper extends BaseMapper<ChatSessionUser> {
-
+    List<ChatSessionRes> getSessionList(String userId);
 }

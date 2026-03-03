@@ -1,6 +1,5 @@
 package code.dream.zchat.service.impl;
 
-import cn.hutool.core.bean.BeanUtil;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.po.UserContactApply;
@@ -9,10 +8,9 @@ import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.UserContactApplyMapper;
-import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.service.IUserContactApplyService;
 import code.dream.zchat.utils.UserContextUtils;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
@@ -29,7 +27,7 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class UserContactApplyServiceImpl extends ServiceImpl<UserContactApplyMapper, UserContactApply> implements IUserContactApplyService {
-    private final UserMapper userMapper;
+    private final UserContactApplyMapper userContactApplyMapper;
 
     @Override
     public PageRes<ContactApplyRes> getApplyList(ApplyListReq applyListReq) {
@@ -43,25 +41,11 @@ public class UserContactApplyServiceImpl extends ServiceImpl<UserContactApplyMap
         User currUser = UserContextUtils.getUser();
         Integer page = applyListReq.getPage();
         Integer pageSize = applyListReq.getPageSize();
-        // 分页条件
-        Page<UserContactApply> contactApplyPage = new Page<>(page, pageSize);
-        // 查询条件
-        LambdaQueryWrapper<UserContactApply> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(UserContactApply::getReceiveUserId, currUser.getUserId());
-        wrapper.eq(UserContactApply::getContactType, contactType);
-        wrapper.orderByDesc(UserContactApply::getApplyTime);
-        Page<UserContactApply> result = page(contactApplyPage, wrapper);
-        PageRes<ContactApplyRes> pageRes = new PageRes<>();
-        pageRes.setPages(result.getPages());
-        pageRes.setTotal(result.getTotal());
-        pageRes.setList(result.getRecords().stream().map(item -> {
-            ContactApplyRes contactApplyRes = BeanUtil.toBean(item, ContactApplyRes.class);
-            User user = userMapper.selectById(item.getApplyUserId());
-            if (user != null) {
-                contactApplyRes.setContactName(user.getNickname());
-            }
-            return contactApplyRes;
-        }).toList());
-        return pageRes;
+        // 创建分页对象
+        Page<ContactApplyRes> pageParam = new Page<>(page, pageSize);
+        // 调用自定义查询
+        IPage<ContactApplyRes> result = userContactApplyMapper.getApplyList(pageParam, currUser.getUserId(), contactType);
+        // 转换为自定义分页响应
+        return PageRes.fromPage(result);
     }
 }

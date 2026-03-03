@@ -1,6 +1,6 @@
 package code.dream.zchat.entity.res.common;
 
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
@@ -19,11 +19,11 @@ public class PageRes<T> {
     @Schema(description = "数据列表")
     private List<T> list;
 
-    public static <R> PageRes<R> getPageResult(Page<R> result) {
-        PageRes<R> pageRes = new PageRes<>();
-        pageRes.setPages(result.getPages());
-        pageRes.setTotal(result.getTotal());
-        pageRes.setList(result.getRecords());
-        return pageRes;
+    public static <R> PageRes<R> fromPage(IPage<R> page) {
+        PageRes<R> res = new PageRes<>();
+        res.setPages(page.getPages());
+        res.setTotal(page.getTotal());
+        res.setList(page.getRecords());
+        return res;
     }
 }

@@ -195,31 +195,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         }
         // 当前用户
         User user = UserContextUtils.getUser();
-        // 构建查询条件
-        LambdaQueryWrapper<UserContact> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(UserContact::getContactType, contactType);
-        wrapper.eq(UserContact::getUserId, user.getUserId());
-        wrapper.eq(UserContact::getStatus, UserContactStatusEnum.FRIEND.getStatus());
-        List<UserContact> list = list(wrapper);
-        return list.stream().map(item -> {
-            String contactId = item.getContactId();
-            String contactName = "";
-            if (typeEnum == UserContactTypeEnum.USER) {
-                User contact = userMapper.selectById(contactId);
-                if (contact != null) {
-                    contactName = contact.getNickname();
-                }
-            } else if (typeEnum == UserContactTypeEnum.GROUP) {
-                Group group = groupMapper.selectById(contactId);
-                if (group != null) {
-                    contactName = group.getGroupName();
-                }
-            }
-            UserContactRes res = new UserContactRes();
-            res.setContactId(contactId);
-            res.setContactName(contactName);
-            return res;
-        }).toList();
+        return userContactMapper.getUserContactList(user.getUserId(), contactType);
     }
 
     // 添加联系人

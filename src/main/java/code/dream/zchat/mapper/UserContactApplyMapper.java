@@ -1,7 +1,11 @@
 package code.dream.zchat.mapper;
 
 import code.dream.zchat.entity.po.UserContactApply;
+import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import org.apache.ibatis.annotations.Param;
 
 /**
  * <p>
@@ -12,5 +16,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
  * @since 2026-02-13
  */
 public interface UserContactApplyMapper extends BaseMapper<UserContactApply> {
-
+    IPage<ContactApplyRes> getApplyList(Page<?> page,
+                                        @Param("receiveUserId") String receiveUserId,
+                                        @Param("contactType") Integer contactType);
 }

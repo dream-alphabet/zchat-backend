@@ -1,8 +1,11 @@
 package code.dream.zchat.mapper;
 
 import code.dream.zchat.entity.po.UserContact;
+import code.dream.zchat.entity.res.contact.UserContactRes;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Select;
+
+import java.util.List;
 
 /**
  * <p>
@@ -15,4 +18,6 @@ import org.apache.ibatis.annotations.Select;
 public interface UserContactMapper extends BaseMapper<UserContact> {
     @Select("select * from user_contact where user_id = #{userId} and contact_id = #{contactId}")
     UserContact findByUserIdAndContactId(String userId, String contactId);
+
+    List<UserContactRes> getUserContactList(String userId, Integer contactType);
 }

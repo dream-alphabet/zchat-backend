@@ -1,8 +1,8 @@
 package code.dream.zchat.websocket.utils;
 
-import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
-import code.dream.zchat.entity.dto.SendMessageDto;
+import code.dream.zchat.entity.enums.UserContactTypeEnum;
+import code.dream.zchat.entity.po.ChatMessage;
 import code.dream.zchat.utils.RedisUtils;
 import io.netty.channel.Channel;
 import io.netty.channel.group.ChannelGroup;
@@ -88,14 +88,21 @@ public class ChannelContextUtils {
 
     /**
      * 发送消息
-     * @param sendMessageDto 发送消息
+     * @param chatMessage 消息数据
      */
-    public void sendMessage(SendMessageDto sendMessageDto) {
-        String receiveUserId = sendMessageDto.getReceiveUserId();
-        if (StrUtil.isNotBlank(receiveUserId)) {
-            Channel channel = USER_CHANNELS.get(receiveUserId);
+    public void sendMessage(ChatMessage chatMessage) {
+        Integer contactType = chatMessage.getContactType();
+        String contactId = chatMessage.getContactId();
+        // 如果是单聊
+        if (UserContactTypeEnum.USER.getType().equals(contactType)) {
+            Channel channel = USER_CHANNELS.get(contactId);
             if (channel != null) {
-                channel.writeAndFlush(new TextWebSocketFrame(JSONUtil.toJsonStr(sendMessageDto)));
+                channel.writeAndFlush(new TextWebSocketFrame(JSONUtil.toJsonStr(chatMessage)));
+            }
+        } else if (UserContactTypeEnum.GROUP.getType().equals(contactType)) { // 如果是群聊
+            ChannelGroup channelGroup = GROUP_CHANNELS.get(contactId);
+            if (channelGroup != null) {
+                channelGroup.writeAndFlush(new TextWebSocketFrame(JSONUtil.toJsonStr(chatMessage)));
             }
         }
     }
