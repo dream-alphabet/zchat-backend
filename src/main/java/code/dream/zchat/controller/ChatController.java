@@ -1,8 +1,12 @@
 package code.dream.zchat.controller;
 
+import code.dream.zchat.entity.req.chat.GetMsgListReq;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
+import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.chat.ChatSessionRes;
+import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.common.Result;
+import code.dream.zchat.service.IChatMessageService;
 import code.dream.zchat.service.IChatSessionService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -11,7 +15,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
@@ -26,6 +33,7 @@ import java.util.List;
 @Validated
 public class ChatController {
     private final IChatSessionService chatSessionService;
+    private final IChatMessageService chatMessageService;
 
     @GetMapping("/session/list")
     @Operation(summary = "获取会话列表")
@@ -36,8 +44,15 @@ public class ChatController {
 
     @PostMapping(value = "/send", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "发送消息")
-    public Result<String> send(@Valid SendMsgReq sendMsgReq) {
-        chatSessionService.sendMessage(sendMsgReq);
-        return Result.success("success");
+    public Result<ChatMessageRes> send(@Valid SendMsgReq sendMsgReq) {
+        ChatMessageRes res = chatSessionService.sendMessage(sendMsgReq);
+        return Result.success(res);
+    }
+
+    @GetMapping("/message/list")
+    @Operation(summary = "获取消息列表")
+    public Result<PageRes<ChatMessageRes>> getMessageList(@Valid GetMsgListReq getMsgListReq) {
+        PageRes<ChatMessageRes> result = chatMessageService.getMsgList(getMsgListReq);
+        return Result.success(result);
     }
 }

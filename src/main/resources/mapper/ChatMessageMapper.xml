@@ -1,5 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.ChatMessageMapper">
+    <select id="selectChatMessages" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
+        SELECT cm.*, u.nickname AS send_user_nickname
+        FROM chat_message cm
+                 LEFT JOIN user u ON cm.send_user_id = u.user_id
+        WHERE session_id = #{sessionId}
+        <if test="maxMessageId != null">
+            and cm.message_id &lt; #{maxMessageId}
+        </if>
+        order by cm.message_id desc
+    </select>
 
+    <select id="getChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes"
+            parameterType="java.lang.Long">
+        SELECT cm.*, u.nickname AS send_user_nickname
+        FROM chat_message cm
+        LEFT JOIN user u ON cm.send_user_id = u.user_id
+        WHERE cm.message_id = #{messageId}
+    </select>
 </mapper>

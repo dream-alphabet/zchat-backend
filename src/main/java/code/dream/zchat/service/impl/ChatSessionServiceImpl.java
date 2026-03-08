@@ -6,6 +6,7 @@ import code.dream.zchat.entity.enums.UserContactStatusEnum;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
+import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.ChatMessageMapper;
@@ -46,7 +47,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     }
 
     @Override
-    public void sendMessage(SendMsgReq sendMsgReq) {
+    public ChatMessageRes sendMessage(SendMsgReq sendMsgReq) {
         // 参数校验
         Integer contactType = sendMsgReq.getContactType();
         UserContactTypeEnum typeEnum = UserContactTypeEnum.getByType(contactType);
@@ -88,6 +89,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         chatMessage.setSendTime(now);
         chatMessage.setStatus(MessageStatusEnum.SENT.getStatus());
         chatMessageMapper.insert(chatMessage);
-        channelContextUtils.sendMessage(chatMessage);
+        ChatMessageRes res = chatMessageMapper.getChatMessageById(chatMessage.getMessageId());
+        channelContextUtils.sendMessage(res);
+        return res;
     }
 }

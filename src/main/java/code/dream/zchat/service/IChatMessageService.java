@@ -1,6 +1,9 @@
 package code.dream.zchat.service;
 
 import code.dream.zchat.entity.po.ChatMessage;
+import code.dream.zchat.entity.req.chat.GetMsgListReq;
+import code.dream.zchat.entity.res.chat.ChatMessageRes;
+import code.dream.zchat.entity.res.common.PageRes;
 import com.baomidou.mybatisplus.extension.service.IService;
 
 /**
@@ -12,5 +15,5 @@ import com.baomidou.mybatisplus.extension.service.IService;
  * @since 2026-03-02
  */
 public interface IChatMessageService extends IService<ChatMessage> {
-
+    PageRes<ChatMessageRes> getMsgList(GetMsgListReq getMsgListReq);
 }

@@ -2,7 +2,7 @@ package code.dream.zchat.websocket.utils;
 
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
-import code.dream.zchat.entity.po.ChatMessage;
+import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.utils.RedisUtils;
 import io.netty.channel.Channel;
 import io.netty.channel.group.ChannelGroup;
@@ -90,7 +90,7 @@ public class ChannelContextUtils {
      * 发送消息
      * @param chatMessage 消息数据
      */
-    public void sendMessage(ChatMessage chatMessage) {
+    public void sendMessage(ChatMessageRes chatMessage) {
         Integer contactType = chatMessage.getContactType();
         String contactId = chatMessage.getContactId();
         // 如果是单聊

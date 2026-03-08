@@ -35,7 +35,7 @@ public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketF
     // 连接关闭时(客户端关闭连接时)调用
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
-        log.info("连接关闭: {}", ctx.channel().id());
+        log.info("连接关闭, channel id: {}, 用户id: {}", ctx.channel().id(), channelContextUtils.getUserId(ctx.channel()));
         channelContextUtils.removeChannel(ctx.channel());
     }
 
