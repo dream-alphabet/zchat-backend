@@ -11,7 +11,8 @@ import java.util.Objects;
 @Getter
 @RequiredArgsConstructor
 public enum MessageTypeEnum {
-    TEXT(0, "", "文本消息");
+    TEXT(0, "", "文本消息"),
+    FILE(1, "", "文件消息");
 
     private final Integer type;
     private final String initMsg;

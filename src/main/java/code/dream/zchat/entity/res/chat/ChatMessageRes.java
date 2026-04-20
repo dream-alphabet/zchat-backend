@@ -27,6 +27,8 @@ public class ChatMessageRes {
     private Integer fileId;
     @Schema(description = "文件名")
     private String fileName;
+    @Schema(description = "文件类型")
+    private Integer fileType;
     @Schema(description = "状态 0:正在发送 1:已发送")
     private Integer status;
 }

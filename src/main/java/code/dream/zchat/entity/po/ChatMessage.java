@@ -88,6 +88,12 @@ public class ChatMessage implements Serializable {
     private String fileName;
 
     /**
+     * 文件类型, 消息类型为文件时有值
+     */
+    @TableField("file_type")
+    private Integer fileType;
+
+    /**
      * 状态 0:正在发送 1:已发送
      */
     @TableField("status")

@@ -1,5 +1,7 @@
 package code.dream.zchat.entity.constants;
 
+import java.util.List;
+
 public class Constants {
     // 用户id长度
     public static final int USER_ID_LENGTH = 12;
@@ -19,4 +21,21 @@ public class Constants {
     public static final String HEARTBEAT_KEY = "ws:heartbeat:";
     // 心跳过期时间(6秒)
     public static final long HEARTBEAT_EXPIRE_TIME = 6;
+    // 图片不能大于50MB
+    public static final int IMAGE_MAX_MB = 50;
+    public static final long IMAGE_MAX_SIZE = IMAGE_MAX_MB * 1000 * 1000L;
+    // 视频不能大于100MB
+    public static final int VIDEO_MAX_MB = 100;
+    public static final long VIDEO_MAX_SIZE = VIDEO_MAX_MB * 1000 * 1000L;
+    // 其余文件不能大于100MB
+    public static final int FILE_MAX_MB = 100;
+    public static final long FILE_MAX_SIZE = FILE_MAX_MB * 1000 * 1000L;
+    // 支持的图片格式
+    public static final List<String> SUPPORTED_IMAGE_FORMATS = List.of("jpg", "jpeg", "png", "gif", "webp");
+    // 支持的视频格式
+    public static final List<String> SUPPORTED_VIDEO_FORMATS = List.of("mp4");
+    // 头像/封面存放目录
+    public static final String AVATAR_FOLDER = "avatar";
+    // 消息文件存放目录
+    public static final String MESSAGE_FOLDER = "messages";
 }

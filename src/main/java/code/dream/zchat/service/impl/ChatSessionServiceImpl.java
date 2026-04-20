@@ -1,27 +1,27 @@
 package code.dream.zchat.service.impl;
 
-import code.dream.zchat.entity.enums.MessageStatusEnum;
-import code.dream.zchat.entity.enums.MessageTypeEnum;
-import code.dream.zchat.entity.enums.UserContactStatusEnum;
-import code.dream.zchat.entity.enums.UserContactTypeEnum;
+import code.dream.zchat.config.AppConfig;
+import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.exception.AppException;
-import code.dream.zchat.mapper.ChatMessageMapper;
-import code.dream.zchat.mapper.ChatSessionMapper;
-import code.dream.zchat.mapper.ChatSessionUserMapper;
-import code.dream.zchat.mapper.UserContactMapper;
+import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IChatSessionService;
+import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+
+import static code.dream.zchat.entity.constants.Constants.MESSAGE_FOLDER;
 
 /**
  * <p>
@@ -37,7 +37,9 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private final ChatSessionUserMapper chatSessionUserMapper;
     private final UserContactMapper userContactMapper;
     private final ChatMessageMapper chatMessageMapper;
+    private final ChatFileMapper chatFileMapper;
     private final ChannelContextUtils channelContextUtils;
+    private final AppConfig appConfig;
 
     @Override
     public List<ChatSessionRes> getSessionList() {
@@ -47,6 +49,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     }
 
     @Override
+    @Transactional
     public ChatMessageRes sendMessage(SendMsgReq sendMsgReq) {
         // 参数校验
         Integer contactType = sendMsgReq.getContactType();
@@ -76,7 +79,6 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             throw new AppException("会话不存在");
         }
         String sessionId = chatSessionUser.getSessionId();
-        // TODO 判断是否是文件消息
         // 插入消息
         long now = System.currentTimeMillis();
         ChatMessage chatMessage = new ChatMessage();
@@ -87,6 +89,45 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         chatMessage.setContactType(contactType);
         chatMessage.setSendUserId(currUserId);
         chatMessage.setSendTime(now);
+        // 如果是文件消息
+        if (MessageTypeEnum.FILE == messageTypeEnum) {
+            // 文件
+            MultipartFile file = sendMsgReq.getFile();
+            if (file == null) {
+                throw new AppException("文件为空");
+            }
+            // 文件大小
+            long fileSize = file.getSize();
+            // 文件名
+            String filename = file.getOriginalFilename();
+            if (filename == null) {
+                throw new AppException("文件名为空");
+            }
+            // 文件类型
+            FileTypeEnum fileType = FileTypeEnum.getByExt(filename);
+            // 校验文件大小
+            FileTools.validateFileSize(fileType, fileSize);
+            // 计算文件哈希
+            String fileHash = FileTools.getFileHash(file);
+            ChatFile chatFile = chatFileMapper.getByHashAndSize(fileHash, fileSize);
+            // 数据库中没有找到文件
+            if (chatFile == null) {
+                chatFile = new ChatFile();
+                chatFile.setFileHash(fileHash);
+                chatFile.setFileSize(fileSize);
+                chatFile.setFileType(fileType.getType());
+                chatFileMapper.insert(chatFile);
+                // 将用户上传的文件保存到指定目录
+                String savePath = FileTools.saveFile(file, chatFile.getId(), appConfig.getFileFolder() + "/" + MESSAGE_FOLDER);
+                // 如果上传的是视频，生成封面图
+                if (fileType == FileTypeEnum.VIDEO) {
+                    FileTools.generateCover(savePath, chatFile.getId(), appConfig.getFileFolder() + "/" + MESSAGE_FOLDER);
+                }
+            }
+            chatMessage.setFileId(chatFile.getId());
+            chatMessage.setFileName(filename);
+            chatMessage.setFileType(fileType.getType());
+        }
         chatMessage.setStatus(MessageStatusEnum.SENT.getStatus());
         chatMessageMapper.insert(chatMessage);
         ChatMessageRes res = chatMessageMapper.getChatMessageById(chatMessage.getMessageId());
