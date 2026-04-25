@@ -11,12 +11,4 @@
         </if>
         order by cm.message_id desc
     </select>
-
-    <select id="getChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes"
-            parameterType="java.lang.Long">
-        SELECT cm.*, u.nickname AS send_user_nickname
-        FROM chat_message cm
-        LEFT JOIN user u ON cm.send_user_id = u.user_id
-        WHERE cm.message_id = #{messageId}
-    </select>
 </mapper>

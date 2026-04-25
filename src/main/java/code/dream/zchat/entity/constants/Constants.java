@@ -31,7 +31,7 @@ public class Constants {
     public static final int FILE_MAX_MB = 100;
     public static final long FILE_MAX_SIZE = FILE_MAX_MB * 1000 * 1000L;
     // 支持的图片格式
-    public static final List<String> SUPPORTED_IMAGE_FORMATS = List.of("jpg", "jpeg", "png", "gif", "webp");
+    public static final List<String> SUPPORTED_IMAGE_FORMATS = List.of("jpg", "jpeg", "png", "gif", "webp", "bmp");
     // 支持的视频格式
     public static final List<String> SUPPORTED_VIDEO_FORMATS = List.of("mp4");
     // 头像/封面存放目录

@@ -12,7 +12,10 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public enum MessageTypeEnum {
     TEXT(0, "", "文本消息"),
-    FILE(1, "", "文件消息");
+    FILE(1, "", "文件消息"),
+    VIDEO_CALL(2, "", "视频通话"),
+    VOICE_CALL(3, "", "视频通话"),
+    RTC_SIGNAL(4, "", "webrtc信令消息");
 
     private final Integer type;
     private final String initMsg;

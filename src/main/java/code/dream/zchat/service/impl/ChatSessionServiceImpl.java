@@ -1,5 +1,6 @@
 package code.dream.zchat.service.impl;
 
+import cn.hutool.core.bean.BeanUtil;
 import code.dream.zchat.config.AppConfig;
 import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
@@ -39,6 +40,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private final ChatMessageMapper chatMessageMapper;
     private final ChatFileMapper chatFileMapper;
     private final ChannelContextUtils channelContextUtils;
+    private final UserMapper userMapper;
     private final AppConfig appConfig;
 
     @Override
@@ -129,8 +131,13 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             chatMessage.setFileType(fileType.getType());
         }
         chatMessage.setStatus(MessageStatusEnum.SENT.getStatus());
-        chatMessageMapper.insert(chatMessage);
-        ChatMessageRes res = chatMessageMapper.getChatMessageById(chatMessage.getMessageId());
+        // 如果是webrtc信令消息，不需要插入到数据库
+        if (messageTypeEnum != MessageTypeEnum.RTC_SIGNAL) {
+            chatMessageMapper.insert(chatMessage);
+        }
+        ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
+        User sender = userMapper.selectById(chatMessage.getSendUserId());
+        res.setSendUserNickname(sender.getNickname());
         channelContextUtils.sendMessage(res);
         return res;
     }

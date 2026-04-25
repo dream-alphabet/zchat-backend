@@ -16,6 +16,4 @@ import org.apache.ibatis.annotations.Param;
  */
 public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     IPage<ChatMessageRes> selectChatMessages(IPage<ChatMessageRes> page, @Param("sessionId") String sessionId, @Param("maxMessageId") Long maxMessageId);
-
-    ChatMessageRes getChatMessageById(@Param("messageId") Long messageId);
 }
