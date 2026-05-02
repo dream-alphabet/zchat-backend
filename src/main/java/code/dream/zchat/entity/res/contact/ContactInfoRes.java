@@ -13,4 +13,6 @@ public class ContactInfoRes {
     private Integer contactStatus;
     @Schema(description = "联系人类型")
     private Integer contactType;
+    @Schema(description = "群聊人数", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    private Integer memberCount;
 }

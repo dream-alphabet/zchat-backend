@@ -94,6 +94,12 @@ public class ChatMessage implements Serializable {
     private Integer fileType;
 
     /**
+     * 文件大小
+     */
+    @TableField("file_size")
+    private Long fileSize;
+
+    /**
      * 状态 0:正在发送 1:已发送
      */
     @TableField("status")

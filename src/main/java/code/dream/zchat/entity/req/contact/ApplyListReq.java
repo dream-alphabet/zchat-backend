@@ -15,7 +15,4 @@ public class ApplyListReq {
     @NotNull
     @Schema(description = "每页条数")
     private Integer pageSize;
-    @NotNull
-    @Schema(description = "联系人类型")
-    Integer contactType;
 }

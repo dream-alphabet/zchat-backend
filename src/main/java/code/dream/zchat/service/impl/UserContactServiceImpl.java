@@ -14,6 +14,7 @@ import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IUserContactService;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
+import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -40,6 +41,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
     private final UserContactApplyMapper userContactApplyMapper;
     private final ChatSessionMapper chatSessionMapper;
     private final ChatSessionUserMapper chatSessionUserMapper;
+    private final ChannelContextUtils channelContextUtils;
 
     @Override
     public boolean searchExist(String keyword) {
@@ -237,9 +239,13 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (StringTools.isEmpty(sessionId)) {
             throw new AppException("会话生成失败");
         }
-        ChatSession session = new ChatSession();
-        session.setSessionId(sessionId);
-        chatSessionMapper.insert(session);
+        ChatSession dbSession = chatSessionMapper.selectById(sessionId);
+        // 对应会话不存在才创建
+        if (dbSession == null) {
+            ChatSession session = new ChatSession();
+            session.setSessionId(sessionId);
+            chatSessionMapper.insert(session);
+        }
         // 添加用户和会话的关系
         String contactName = getContactName(contactId, contactType);
         ChatSessionUser applySessionUser = new ChatSessionUser();
@@ -256,6 +262,10 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             receiveSessionUser.setSessionId(sessionId);
             receiveSessionUser.setContactName(applyUser.getNickname());
             chatSessionUserMapper.insert(receiveSessionUser);
+        }
+        // 如果是群聊，将用户加入ChannelGroup
+        if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
+            channelContextUtils.addToGroup(applyUserId, contactId);
         }
         // TODO 向申请方发送添加成功消息
         // TODO 发送打招呼消息
@@ -284,6 +294,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             if (group == null) {
                 throw new AppException("群聊信息不存在");
             }
+            return group.getGroupName();
         }
         return null;
     }
@@ -312,10 +323,17 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         contactInfoRes.setContactName(group.getGroupName());
         contactInfoRes.setContactStatus(UserContactStatusEnum.NOT_FRIEND.getStatus());
         User currUser = UserContextUtils.getUser();
+        // 获取联系人状态，如果为空，说明不是好友关系
         UserContact userContact = userContactMapper.findByUserIdAndContactId(currUser.getUserId(), group.getGroupId());
         if (userContact != null) {
             contactInfoRes.setContactStatus(userContact.getStatus());
         }
+        // 获取群聊总人数
+        LambdaQueryWrapper<UserContact> queryWrapper = new LambdaQueryWrapper<>();
+        queryWrapper.eq(UserContact::getContactId, group.getGroupId());
+        queryWrapper.eq(UserContact::getStatus, UserContactStatusEnum.FRIEND.getStatus());
+        Long count = userContactMapper.selectCount(queryWrapper);
+        contactInfoRes.setMemberCount(count.intValue());
         return contactInfoRes;
     }
 }

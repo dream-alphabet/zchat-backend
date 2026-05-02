@@ -129,6 +129,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             chatMessage.setFileId(chatFile.getId());
             chatMessage.setFileName(filename);
             chatMessage.setFileType(fileType.getType());
+            chatMessage.setFileSize(fileSize);
         }
         chatMessage.setStatus(MessageStatusEnum.SENT.getStatus());
         // 如果是webrtc信令消息，不需要插入到数据库

@@ -58,7 +58,7 @@ public class Group implements Serializable {
     private Integer joinType;
 
     /**
-     * 状态 1:正常 0:解散
+     * 状态 0:正常 1:解散
      */
     @TableField("status")
     private Integer status;

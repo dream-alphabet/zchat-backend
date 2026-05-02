@@ -2,17 +2,24 @@ package code.dream.zchat.websocket.utils;
 
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
+import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
+import code.dream.zchat.entity.res.contact.UserContactRes;
+import code.dream.zchat.mapper.UserContactMapper;
+import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.utils.RedisUtils;
 import io.netty.channel.Channel;
 import io.netty.channel.group.ChannelGroup;
+import io.netty.channel.group.DefaultChannelGroup;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.util.AttributeKey;
+import io.netty.util.concurrent.GlobalEventExecutor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -36,6 +43,8 @@ public class ChannelContextUtils {
     private static final ConcurrentHashMap<String, ChannelGroup> GROUP_CHANNELS = new ConcurrentHashMap<>();
 
     private final RedisUtils redisUtils;
+    private final UserMapper userMapper;
+    private final UserContactMapper userContactMapper;
 
     /**
      * 将用户连接加入上下文
@@ -47,12 +56,41 @@ public class ChannelContextUtils {
         channel.attr(USER_ID).set(userId);
         // 将用户id与channel的映射关系存入map中
         USER_CHANNELS.put(userId, channel);
-        // TODO 将用户的群id与channelGroup的映射关系存入map中
+        // 查询用户加入的群聊
+        List<UserContactRes> userContactList = userContactMapper.getUserContactList(userId, UserContactTypeEnum.GROUP.getType());
+        for (UserContactRes userContactRes : userContactList) {
+            String groupId = userContactRes.getContactId();
+            // 将用户加入群聊(ChannelGroup)
+            addToGroup(userId, groupId);
+        }
         // 保存心跳
         redisUtils.saveHeartbeat(userId);
-        // TODO 更新用户最后一次登录时间
+        // 更新用户最后一次登录时间
+        User updateUser = new User();
+        updateUser.setUserId(userId);
+        updateUser.setLastLoginTime(System.currentTimeMillis());
+        userMapper.updateById(updateUser);
         // TODO 发送ws初始化数据(离线消息)
         log.info("用户id: {}连接成功", userId);
+    }
+
+    /**
+     * 将用户加入ChannelGroup
+     * @param userId 用户id
+     * @param groupId 群聊id
+     */
+    public void addToGroup(String userId, String groupId) {
+        // 获取ChannelGroup
+        ChannelGroup channelGroup = GROUP_CHANNELS.get(groupId);
+        if (channelGroup == null) {
+            channelGroup = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
+            GROUP_CHANNELS.put(groupId, channelGroup);
+        }
+        Channel channel = USER_CHANNELS.get(userId);
+        // 将用户的channel加入ChannelGroup
+        if (channel != null) {
+            channelGroup.add(channel);
+        }
     }
 
     /**
@@ -83,7 +121,11 @@ public class ChannelContextUtils {
         log.info("删除心跳: {}", userId);
         // 删除心跳
         redisUtils.removeHeartbeat(userId);
-        // TODO 更新用户下线时间
+        // 更新用户下线时间
+        User update = new User();
+        update.setUserId(userId);
+        update.setLastOffTime(System.currentTimeMillis());
+        userMapper.updateById(update);
     }
 
     /**

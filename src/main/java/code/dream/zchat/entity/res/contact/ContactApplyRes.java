@@ -17,6 +17,8 @@ public class ContactApplyRes {
     private String contactId;
     @Schema(description = "联系人名称")
     private String contactName;
+    @Schema(description = "群名称", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    private String groupName;
     @Schema(description = "状态 0:待处理 1:已同意  2:已拒绝")
     private Integer status;
     @Schema(description = "申请信息")

@@ -39,10 +39,16 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         if (exists(queryWrapper)) {
             throw new AppException("邮箱已使用");
         }
+        String nickname = registerReq.getNickname();
+        LambdaQueryWrapper<User> queryWrapper1 = new LambdaQueryWrapper<>();
+        queryWrapper1.eq(User::getNickname, nickname);
+        if (exists(queryWrapper1)) {
+            throw new AppException("昵称已存在");
+        }
         User user = new User();
         user.setUserId(StringTools.getUserId());
         user.setEmail(email);
-        user.setNickname(registerReq.getNickname());
+        user.setNickname(nickname);
         user.setPassword(StringTools.md5(registerReq.getPassword()));
         user.setCreateTime(System.currentTimeMillis());
         save(user);
