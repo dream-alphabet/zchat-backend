@@ -12,6 +12,7 @@
                    END AS contact_type
         FROM chat_session_user csu
                  LEFT JOIN chat_session cs ON csu.session_id = cs.session_id
-        WHERE csu.user_id = #{userId};
+        WHERE csu.user_id = #{userId}
+        ORDER BY cs.last_receive_time desc;
     </select>
 </mapper>

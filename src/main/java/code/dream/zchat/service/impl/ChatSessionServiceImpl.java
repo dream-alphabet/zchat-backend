@@ -14,6 +14,7 @@ import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -42,6 +43,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private final ChannelContextUtils channelContextUtils;
     private final UserMapper userMapper;
     private final AppConfig appConfig;
+    private final GroupMapper groupMapper;
+    private final ChatSessionMapper chatSessionMapper;
 
     @Override
     public List<ChatSessionRes> getSessionList() {
@@ -55,8 +58,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     public ChatMessageRes sendMessage(SendMsgReq sendMsgReq) {
         // 参数校验
         Integer contactType = sendMsgReq.getContactType();
-        UserContactTypeEnum typeEnum = UserContactTypeEnum.getByType(contactType);
-        if (typeEnum == null) {
+        UserContactTypeEnum contactTypeEnum = UserContactTypeEnum.getByType(contactType);
+        if (contactTypeEnum == null) {
             throw new AppException("联系人类型无效");
         }
         Integer messageType = sendMsgReq.getMessageType();
@@ -81,12 +84,13 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             throw new AppException("会话不存在");
         }
         String sessionId = chatSessionUser.getSessionId();
+        String messageContent = sendMsgReq.getMessageContent();
         // 插入消息
         long now = System.currentTimeMillis();
         ChatMessage chatMessage = new ChatMessage();
         chatMessage.setSessionId(sessionId);
         chatMessage.setMessageType(messageType);
-        chatMessage.setMessageContent(sendMsgReq.getMessageContent());
+        chatMessage.setMessageContent(messageContent);
         chatMessage.setContactId(contactId);
         chatMessage.setContactType(contactType);
         chatMessage.setSendUserId(currUserId);
@@ -139,7 +143,20 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
         User sender = userMapper.selectById(chatMessage.getSendUserId());
         res.setSendUserNickname(sender.getNickname());
-        channelContextUtils.sendMessage(res);
+        // 如果是群聊, 设置一下contactName
+        if (contactTypeEnum == UserContactTypeEnum.GROUP) {
+            Group group = groupMapper.selectById(contactId);
+            res.setContactName(group.getGroupName());
+        }
+        // 更新lastMessage和lastReceiveTime
+        String lastMessage = contactTypeEnum == UserContactTypeEnum.GROUP ? user.getNickname() + ": " : "";
+        lastMessage += messageContent;
+        LambdaUpdateWrapper<ChatSession> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.eq(ChatSession::getSessionId, sessionId);
+        updateWrapper.set(ChatSession::getLastMessage, lastMessage);
+        updateWrapper.set(ChatSession::getLastReceiveTime, now);
+        chatSessionMapper.update(updateWrapper);
+        channelContextUtils.sendChatMessage(res);
         return res;
     }
 }

@@ -19,8 +19,10 @@ public class ChatMessageRes {
     private String sendUserNickname;
     @Schema(description = "发送时间")
     private Long sendTime;
-    @Schema(description = "接收联系人ID")
+    @Schema(description = "联系人ID")
     private String contactId;
+    @Schema(description = "联系人名称")
+    private String contactName;
     @Schema(description = "联系人类型 0:单聊 1:群聊")
     private Integer contactType;
     @Schema(description = "文件id, 消息类型为文件时有值")

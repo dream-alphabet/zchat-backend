@@ -13,4 +13,17 @@
         WHERE uca.receive_user_id = #{receiveUserId}
         ORDER BY uca.apply_time DESC
     </select>
+
+    <select id="getContactApplyById" resultType="code.dream.zchat.entity.res.contact.ContactApplyRes">
+        SELECT uca.*,
+               u.nickname    AS contact_name,
+               gi.group_name AS group_name
+        FROM user_contact_apply uca
+                 LEFT JOIN user u ON uca.apply_user_id = u.user_id
+                 LEFT JOIN group_info gi
+                           ON LEFT(uca.contact_id, 1) = 'G'
+                               AND uca.contact_id = gi.group_id
+        WHERE uca.apply_id = #{applyId}
+        ORDER BY uca.apply_time DESC
+    </select>
 </mapper>

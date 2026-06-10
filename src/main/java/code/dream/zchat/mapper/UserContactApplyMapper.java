@@ -17,4 +17,6 @@ import org.apache.ibatis.annotations.Param;
  */
 public interface UserContactApplyMapper extends BaseMapper<UserContactApply> {
     IPage<ContactApplyRes> getApplyList(Page<?> page, @Param("receiveUserId") String receiveUserId);
+
+    ContactApplyRes getContactApplyById(@Param("applyId") Integer applyId);
 }

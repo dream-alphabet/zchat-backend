@@ -4,10 +4,13 @@ import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
+import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.websocket.entity.ServerMsg;
+import code.dream.zchat.websocket.entity.ServerMsgTypeEnum;
 import io.netty.channel.Channel;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.DefaultChannelGroup;
@@ -48,8 +51,9 @@ public class ChannelContextUtils {
 
     /**
      * 将用户连接加入上下文
+     *
      * @param channel 连接
-     * @param userId 用户id
+     * @param userId  用户id
      */
     public void addChannel(Channel channel, String userId) {
         // 设置连接的用户id
@@ -76,7 +80,8 @@ public class ChannelContextUtils {
 
     /**
      * 将用户加入ChannelGroup
-     * @param userId 用户id
+     *
+     * @param userId  用户id
      * @param groupId 群聊id
      */
     public void addToGroup(String userId, String groupId) {
@@ -129,22 +134,44 @@ public class ChannelContextUtils {
     }
 
     /**
-     * 发送消息
+     * 发送聊天消息
+     *
      * @param chatMessage 消息数据
      */
-    public void sendMessage(ChatMessageRes chatMessage) {
+    public void sendChatMessage(ChatMessageRes chatMessage) {
         Integer contactType = chatMessage.getContactType();
         String contactId = chatMessage.getContactId();
+        sendToClient(new ServerMsg(ServerMsgTypeEnum.CHAT.getType(), chatMessage), contactType, contactId);
+    }
+
+    /**
+     * 发送联系人申请
+     *
+     * @param contactApply 联系人申请数据
+     */
+    public void sendContactApply(ContactApplyRes contactApply) {
+        String receiveUserId = contactApply.getReceiveUserId();
+        sendToClient(new ServerMsg(ServerMsgTypeEnum.CONTACT_APPLY.getType(), contactApply), UserContactTypeEnum.USER.getType(), receiveUserId);
+    }
+
+    /**
+     * 发送消息到客户端
+     *
+     * @param message 消息内容
+     * @param contactType 接收方类型
+     * @param contactId 接收方id(用户/群聊)
+     */
+    private void sendToClient(ServerMsg message, Integer contactType, String contactId) {
         // 如果是单聊
         if (UserContactTypeEnum.USER.getType().equals(contactType)) {
             Channel channel = USER_CHANNELS.get(contactId);
             if (channel != null) {
-                channel.writeAndFlush(new TextWebSocketFrame(JSONUtil.toJsonStr(chatMessage)));
+                channel.writeAndFlush(new TextWebSocketFrame(JSONUtil.toJsonStr(message)));
             }
         } else if (UserContactTypeEnum.GROUP.getType().equals(contactType)) { // 如果是群聊
             ChannelGroup channelGroup = GROUP_CHANNELS.get(contactId);
             if (channelGroup != null) {
-                channelGroup.writeAndFlush(new TextWebSocketFrame(JSONUtil.toJsonStr(chatMessage)));
+                channelGroup.writeAndFlush(new TextWebSocketFrame(JSONUtil.toJsonStr(message)));
             }
         }
     }

@@ -7,6 +7,7 @@ import code.dream.zchat.entity.enums.UserContactTypeEnum;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
+import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.exception.AppException;
@@ -127,6 +128,11 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             updateWrapper.set(UserContactApply::getHandleTime, null);
             updateWrapper.eq(UserContactApply::getApplyId, existApply.getApplyId());
             userContactApplyMapper.update(updateWrapper);
+            // 向接收方发送申请消息(只有在之前的申请已经被处理的情况下)
+            if (!UserContactApplyStatusEnum.WAIT_HANDLE.getStatus().equals(existApply.getStatus())) {
+                ContactApplyRes applyRes = userContactApplyMapper.getContactApplyById(existApply.getApplyId());
+                channelContextUtils.sendContactApply(applyRes);
+            }
         } else {
             // 新增申请
             UserContactApply apply = new UserContactApply();
@@ -143,8 +149,10 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             apply.setApplyInfo(sendApplyReq.getApplyInfo());
             apply.setApplyTime(sendTime);
             userContactApplyMapper.insert(apply);
+            // 向接收方发送申请消息
+            ContactApplyRes applyRes = userContactApplyMapper.getContactApplyById(apply.getApplyId());
+            channelContextUtils.sendContactApply(applyRes);
         }
-        // TODO 向接收方发送申请消息
         return JoinTypeEnum.NEED_CHECK.getType();
     }
 
@@ -306,13 +314,13 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         contactInfoRes.setContactName(contact.getNickname());
         contactInfoRes.setContactStatus(UserContactStatusEnum.NOT_FRIEND.getStatus());
         User currUser = UserContextUtils.getUser();
-        // 查询的不是当前用户
-        if (!currUser.getUserId().equals(contact.getUserId())) {
-            UserContact userContact = userContactMapper.findByUserIdAndContactId(currUser.getUserId(), contact.getUserId());
-            if (userContact != null) {
-                contactInfoRes.setContactStatus(userContact.getStatus());
-            }
+        UserContact userContact = userContactMapper.findByUserIdAndContactId(currUser.getUserId(), contact.getUserId());
+        // 有联系人状态
+        if (userContact != null) {
+            contactInfoRes.setContactStatus(userContact.getStatus());
         }
+        // 设置会话id
+        contactInfoRes.setSessionId(StringTools.getChatSessionId(new String[]{currUser.getUserId(), contact.getUserId()}));
         return contactInfoRes;
     }
 
@@ -334,6 +342,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         queryWrapper.eq(UserContact::getStatus, UserContactStatusEnum.FRIEND.getStatus());
         Long count = userContactMapper.selectCount(queryWrapper);
         contactInfoRes.setMemberCount(count.intValue());
+        // 设置会话id
+        contactInfoRes.setSessionId(StringTools.getGroupChatSessionId(group.getGroupId()));
         return contactInfoRes;
     }
 }
