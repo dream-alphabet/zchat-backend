@@ -275,8 +275,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
             channelContextUtils.addToGroup(applyUserId, contactId);
         }
-        // TODO 向申请方发送添加成功消息
         // TODO 发送打招呼消息
+        // 向申请方发送添加成功消息
+        channelContextUtils.sendAddContact(applyUserId, contactId, contactType, sessionId);
     }
 
     // 更新联系人状态

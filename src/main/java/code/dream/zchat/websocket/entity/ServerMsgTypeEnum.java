@@ -10,7 +10,8 @@ import lombok.Getter;
 @AllArgsConstructor
 public enum ServerMsgTypeEnum {
     CHAT("聊天消息", "chat"),
-    CONTACT_APPLY("联系人申请", "contactApply");
+    CONTACT_APPLY("联系人申请", "contactApply"),
+    ADD_CONTACT("新增联系人/群聊", "addContact");
 
     private final String desc;
     private final String type;

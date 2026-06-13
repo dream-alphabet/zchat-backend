@@ -15,4 +15,17 @@
         WHERE csu.user_id = #{userId}
         ORDER BY cs.last_receive_time desc;
     </select>
+    <select id="getSession" resultType="code.dream.zchat.entity.res.chat.ChatSessionRes">
+        SELECT csu.*,
+               cs.last_message,
+               cs.last_receive_time,
+               CASE
+                   WHEN LEFT(csu.contact_id, 1) = 'U' THEN 0
+                   WHEN LEFT(csu.contact_id, 1) = 'G' THEN 1
+                   END AS contact_type
+        FROM chat_session_user csu
+                 LEFT JOIN chat_session cs ON csu.session_id = cs.session_id
+        WHERE csu.user_id = #{userId}
+          AND csu.session_id = #{sessionId};
+    </select>
 </mapper>

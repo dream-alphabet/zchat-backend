@@ -4,11 +4,14 @@ import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
+import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
+import code.dream.zchat.mapper.ChatSessionUserMapper;
 import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.websocket.entity.AddContactMsg;
 import code.dream.zchat.websocket.entity.ServerMsg;
 import code.dream.zchat.websocket.entity.ServerMsgTypeEnum;
 import io.netty.channel.Channel;
@@ -48,6 +51,7 @@ public class ChannelContextUtils {
     private final RedisUtils redisUtils;
     private final UserMapper userMapper;
     private final UserContactMapper userContactMapper;
+    private final ChatSessionUserMapper chatSessionUserMapper;
 
     /**
      * 将用户连接加入上下文
@@ -154,12 +158,28 @@ public class ChannelContextUtils {
         sendToClient(new ServerMsg(ServerMsgTypeEnum.CONTACT_APPLY.getType(), contactApply), UserContactTypeEnum.USER.getType(), receiveUserId);
     }
 
+    // 发送联系人改变消息
+    public void sendAddContact(String applyUserId, String contactId, Integer contactType, String sessionId) {
+        // 先向申请方发送联系人和会话信息
+        UserContactRes applyRes = userContactMapper.getUserContact(applyUserId, contactId, contactType);
+        ChatSessionRes applySessionRes = chatSessionUserMapper.getSession(sessionId, applyUserId);
+        ServerMsg applyMsg = new ServerMsg(ServerMsgTypeEnum.ADD_CONTACT.getType(), new AddContactMsg(contactType, applyRes, applySessionRes));
+        sendToClient(applyMsg, UserContactTypeEnum.USER.getType(), applyUserId);
+        // 如果是私聊，那接收方也需要, 此时contactId就是接收方id
+        if (UserContactTypeEnum.USER.getType().equals(contactType)) {
+            UserContactRes receiveRes = userContactMapper.getUserContact(contactId, applyUserId, contactType);
+            ChatSessionRes receiveSessionRes = chatSessionUserMapper.getSession(sessionId, contactId);
+            ServerMsg receiveMsg = new ServerMsg(ServerMsgTypeEnum.ADD_CONTACT.getType(), new AddContactMsg(contactType, receiveRes, receiveSessionRes));
+            sendToClient(receiveMsg, UserContactTypeEnum.USER.getType(), contactId);
+        }
+    }
+
     /**
      * 发送消息到客户端
      *
-     * @param message 消息内容
+     * @param message     消息内容
      * @param contactType 接收方类型
-     * @param contactId 接收方id(用户/群聊)
+     * @param contactId   接收方id(用户/群聊)
      */
     private void sendToClient(ServerMsg message, Integer contactType, String contactId) {
         // 如果是单聊

@@ -15,4 +15,18 @@
           AND uc.contact_type = #{contactType}
           AND uc.status = 1;
     </select>
+    <select id="getUserContact" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
+        SELECT uc.contact_id,
+               CASE
+                   WHEN uc.contact_type = 0 THEN u.nickname
+                   WHEN uc.contact_type = 1 THEN gi.group_name
+                   END AS contact_name
+        FROM user_contact uc
+                 LEFT JOIN user u ON uc.contact_id = u.user_id AND uc.contact_type = 0
+                 LEFT JOIN group_info gi ON uc.contact_id = gi.group_id AND uc.contact_type = 1
+        WHERE uc.user_id = #{userId}
+          AND uc.contact_type = #{contactType}
+          AND uc.contact_id = #{contactId}
+          AND uc.status = 1;
+    </select>
 </mapper>

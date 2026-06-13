@@ -16,4 +16,6 @@ import java.util.List;
  */
 public interface ChatSessionUserMapper extends BaseMapper<ChatSessionUser> {
     List<ChatSessionRes> getSessionList(String userId);
+
+    ChatSessionRes getSession(String sessionId, String userId);
 }
