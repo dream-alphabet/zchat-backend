@@ -19,4 +19,6 @@ public interface UserContactApplyMapper extends BaseMapper<UserContactApply> {
     IPage<ContactApplyRes> getApplyList(Page<?> page, @Param("receiveUserId") String receiveUserId);
 
     ContactApplyRes getContactApplyById(@Param("applyId") Integer applyId);
+
+    Integer getUnreadCount(@Param("receiveUserId") String receiveUserId, @Param("lastOffTime") Long lastOffTime);
 }

@@ -11,7 +11,8 @@ import lombok.Getter;
 public enum ServerMsgTypeEnum {
     CHAT("聊天消息", "chat"),
     CONTACT_APPLY("联系人申请", "contactApply"),
-    ADD_CONTACT("新增联系人/群聊", "addContact");
+    ADD_CONTACT("新增联系人/群聊", "addContact"),
+    UNREAD_COUNT("消息未读数量", "unreadCount");
 
     private final String desc;
     private final String type;

@@ -7,13 +7,9 @@ import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
-import code.dream.zchat.mapper.ChatSessionUserMapper;
-import code.dream.zchat.mapper.UserContactMapper;
-import code.dream.zchat.mapper.UserMapper;
+import code.dream.zchat.mapper.*;
 import code.dream.zchat.utils.RedisUtils;
-import code.dream.zchat.websocket.entity.AddContactMsg;
-import code.dream.zchat.websocket.entity.ServerMsg;
-import code.dream.zchat.websocket.entity.ServerMsgTypeEnum;
+import code.dream.zchat.websocket.entity.*;
 import io.netty.channel.Channel;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.DefaultChannelGroup;
@@ -25,6 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -52,6 +49,8 @@ public class ChannelContextUtils {
     private final UserMapper userMapper;
     private final UserContactMapper userContactMapper;
     private final ChatSessionUserMapper chatSessionUserMapper;
+    private final ChatMessageMapper chatMessageMapper;
+    private final UserContactApplyMapper userContactApplyMapper;
 
     /**
      * 将用户连接加入上下文
@@ -66,8 +65,11 @@ public class ChannelContextUtils {
         USER_CHANNELS.put(userId, channel);
         // 查询用户加入的群聊
         List<UserContactRes> userContactList = userContactMapper.getUserContactList(userId, UserContactTypeEnum.GROUP.getType());
+        // 用户加入的群聊
+        List<String> groupIds = new ArrayList<>();
         for (UserContactRes userContactRes : userContactList) {
             String groupId = userContactRes.getContactId();
+            groupIds.add(groupId);
             // 将用户加入群聊(ChannelGroup)
             addToGroup(userId, groupId);
         }
@@ -78,7 +80,19 @@ public class ChannelContextUtils {
         updateUser.setUserId(userId);
         updateUser.setLastLoginTime(System.currentTimeMillis());
         userMapper.updateById(updateUser);
-        // TODO 发送ws初始化数据(离线消息)
+        // 发送ws初始化数据(离线消息)
+        User user = userMapper.selectById(userId);
+        // 获取用户最后一次下线时间
+        Long lastOffTime = user.getLastOffTime();
+        // 查询未读消息数量
+        List<UnreadCountDO> unreadCountList = chatMessageMapper.getUnreadCount(userId, groupIds, lastOffTime);
+        // 获取未读联系人申请数量
+        Integer applyUnreadCount = userContactApplyMapper.getUnreadCount(userId, lastOffTime);
+        unreadCountList.add(new UnreadCountDO(UnreadTypeEnum.CONTACT_APPLY.getType(), applyUnreadCount));
+        // TODO 获取朋友圈消息未读数量
+        // 封装消息，发送到客户端更新消息未读数量
+        ServerMsg msg = new ServerMsg(ServerMsgTypeEnum.UNREAD_COUNT.getType(), unreadCountList);
+        sendToClient(msg, UserContactTypeEnum.USER.getType(), userId);
         log.info("用户id: {}连接成功", userId);
     }
 

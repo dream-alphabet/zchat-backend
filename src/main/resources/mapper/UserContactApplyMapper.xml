@@ -26,4 +26,10 @@
         WHERE uca.apply_id = #{applyId}
         ORDER BY uca.apply_time DESC
     </select>
+    <select id="getUnreadCount" resultType="java.lang.Integer">
+        SELECT COUNT(apply_id)
+        FROM user_contact_apply
+        WHERE receive_user_id = #{receiveUserId}
+          AND apply_time > #{lastOffTime};
+    </select>
 </mapper>

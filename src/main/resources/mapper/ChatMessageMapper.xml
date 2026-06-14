@@ -11,4 +11,24 @@
         </if>
         order by cm.message_id desc
     </select>
+    <select id="getUnreadCount" resultType="code.dream.zchat.websocket.entity.UnreadCountDO">
+        SELECT
+        session_id,
+        COUNT(message_id) AS unread_count
+        FROM chat_message
+        WHERE
+        <choose>
+            <when test="groupIds != null and groupIds.size() > 0">
+                (contact_id = #{userId} OR contact_id IN
+                <foreach collection="groupIds" item="groupId" open="(" separator="," close=")">
+                    #{groupId}
+                </foreach>)
+            </when>
+            <otherwise>
+                contact_id = #{userId}
+            </otherwise>
+        </choose>
+        AND send_time > #{lastOffTime}
+        GROUP BY session_id
+    </select>
 </mapper>
