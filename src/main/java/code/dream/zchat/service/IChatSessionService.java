@@ -19,5 +19,5 @@ import java.util.List;
 public interface IChatSessionService extends IService<ChatSession> {
     List<ChatSessionRes> getSessionList();
 
-    ChatMessageRes sendMessage(SendMsgReq sendMsgReq);
+    ChatMessageRes sendMessage(SendMsgReq sendMsgReq, String senderUserId);
 }

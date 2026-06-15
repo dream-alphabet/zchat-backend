@@ -1,10 +1,8 @@
 package code.dream.zchat.service.impl;
 
-import code.dream.zchat.entity.enums.JoinTypeEnum;
-import code.dream.zchat.entity.enums.UserContactApplyStatusEnum;
-import code.dream.zchat.entity.enums.UserContactStatusEnum;
-import code.dream.zchat.entity.enums.UserContactTypeEnum;
+import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
+import code.dream.zchat.entity.req.chat.SendMsgReq;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
@@ -12,6 +10,7 @@ import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
+import code.dream.zchat.service.IChatSessionService;
 import code.dream.zchat.service.IUserContactService;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
@@ -43,6 +42,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
     private final ChatSessionMapper chatSessionMapper;
     private final ChatSessionUserMapper chatSessionUserMapper;
     private final ChannelContextUtils channelContextUtils;
+    private final IChatSessionService chatSessionService;
 
     @Override
     public boolean searchExist(String keyword) {
@@ -262,8 +262,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         applySessionUser.setSessionId(sessionId);
         applySessionUser.setContactName(contactName);
         chatSessionUserMapper.insert(applySessionUser);
+        User applyUser = userMapper.selectById(applyUserId);
         if (UserContactTypeEnum.USER.getType().equals(contactType)) {
-            User applyUser = userMapper.selectById(applyUserId);
             ChatSessionUser receiveSessionUser = new ChatSessionUser();
             receiveSessionUser.setUserId(contactId);
             receiveSessionUser.setContactId(applyUserId);
@@ -275,9 +275,27 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
             channelContextUtils.addToGroup(applyUserId, contactId);
         }
-        // TODO 发送打招呼消息
         // 向申请方发送添加成功消息
         channelContextUtils.sendAddContact(applyUserId, contactId, contactType, sessionId);
+        // 发送打招呼消息
+        // 是单聊
+        if (UserContactTypeEnum.USER.getType().equals(contactType)) {
+            // 接收方向申请方发送打招呼消息
+            SendMsgReq sendMsgReq = new SendMsgReq();
+            sendMsgReq.setContactId(applyUserId);
+            sendMsgReq.setContactType(contactType);
+            sendMsgReq.setMessageType(MessageTypeEnum.TEXT.getType());
+            sendMsgReq.setMessageContent("我已同意添加你为好友，开始聊天吧");
+            chatSessionService.sendMessage(sendMsgReq, contactId);
+        } else if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
+            // 群聊就发送一条系统通知
+            SendMsgReq sendMsgReq = new SendMsgReq();
+            sendMsgReq.setContactId(contactId);
+            sendMsgReq.setContactType(contactType);
+            sendMsgReq.setMessageType(MessageTypeEnum.SYSTEM_NOTICE.getType());
+            sendMsgReq.setMessageContent(applyUser.getNickname() + " 已加入群聊");
+            chatSessionService.sendMessage(sendMsgReq, applyUserId);
+        }
     }
 
     // 更新联系人状态

@@ -8,6 +8,7 @@ import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.service.IChatMessageService;
 import code.dream.zchat.service.IChatSessionService;
+import code.dream.zchat.utils.UserContextUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -45,7 +46,8 @@ public class ChatController {
     @PostMapping(value = "/send", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "发送消息")
     public Result<ChatMessageRes> send(@Valid SendMsgReq sendMsgReq) {
-        ChatMessageRes res = chatSessionService.sendMessage(sendMsgReq);
+        String currUserId = UserContextUtils.getUser().getUserId();
+        ChatMessageRes res = chatSessionService.sendMessage(sendMsgReq, currUserId);
         return Result.success(res);
     }
 

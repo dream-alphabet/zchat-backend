@@ -55,7 +55,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
 
     @Override
     @Transactional
-    public ChatMessageRes sendMessage(SendMsgReq sendMsgReq) {
+    public ChatMessageRes sendMessage(SendMsgReq sendMsgReq, String senderUserId) {
         // 参数校验
         Integer contactType = sendMsgReq.getContactType();
         UserContactTypeEnum contactTypeEnum = UserContactTypeEnum.getByType(contactType);
@@ -68,16 +68,14 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             throw new AppException("消息类型无效");
         }
         String contactId = sendMsgReq.getContactId();
-        User user = UserContextUtils.getUser();
         // 判断当前用户和联系人是否是好友关系
-        String currUserId = user.getUserId();
-        UserContact userContact = userContactMapper.findByUserIdAndContactId(currUserId, contactId);
+        UserContact userContact = userContactMapper.findByUserIdAndContactId(senderUserId, contactId);
         if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
             throw new AppException("您与对方不是好友关系");
         }
         // 查询会话
         LambdaQueryWrapper<ChatSessionUser> queryWrapper = new LambdaQueryWrapper<>();
-        queryWrapper.eq(ChatSessionUser::getUserId, currUserId);
+        queryWrapper.eq(ChatSessionUser::getUserId, senderUserId);
         queryWrapper.eq(ChatSessionUser::getContactId, contactId);
         ChatSessionUser chatSessionUser = chatSessionUserMapper.selectOne(queryWrapper);
         if (chatSessionUser == null) {
@@ -93,7 +91,10 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         chatMessage.setMessageContent(messageContent);
         chatMessage.setContactId(contactId);
         chatMessage.setContactType(contactType);
-        chatMessage.setSendUserId(currUserId);
+        // 系统通知不能设置发送方id
+        if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
+            chatMessage.setSendUserId(senderUserId);
+        }
         chatMessage.setSendTime(now);
         // 如果是文件消息
         if (MessageTypeEnum.FILE == messageTypeEnum) {
@@ -136,26 +137,29 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             chatMessage.setFileSize(fileSize);
         }
         chatMessage.setStatus(MessageStatusEnum.SENT.getStatus());
+        User sender = userMapper.selectById(senderUserId);
         // 如果是webrtc信令消息，不需要插入到数据库
         if (messageTypeEnum != MessageTypeEnum.RTC_SIGNAL) {
             chatMessageMapper.insert(chatMessage);
+            // 更新lastMessage和lastReceiveTime
+            String lastMessage = messageContent;
+            // 系统通知群聊不需要表示谁说的
+            if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
+                lastMessage += (contactTypeEnum == UserContactTypeEnum.GROUP ? sender.getNickname() + ": " : "") + lastMessage;
+            }
+            LambdaUpdateWrapper<ChatSession> updateWrapper = new LambdaUpdateWrapper<>();
+            updateWrapper.eq(ChatSession::getSessionId, sessionId);
+            updateWrapper.set(ChatSession::getLastMessage, lastMessage);
+            updateWrapper.set(ChatSession::getLastReceiveTime, now);
+            chatSessionMapper.update(updateWrapper);
         }
         ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
-        User sender = userMapper.selectById(chatMessage.getSendUserId());
         res.setSendUserNickname(sender.getNickname());
         // 如果是群聊, 设置一下contactName
         if (contactTypeEnum == UserContactTypeEnum.GROUP) {
             Group group = groupMapper.selectById(contactId);
             res.setContactName(group.getGroupName());
         }
-        // 更新lastMessage和lastReceiveTime
-        String lastMessage = contactTypeEnum == UserContactTypeEnum.GROUP ? user.getNickname() + ": " : "";
-        lastMessage += messageContent;
-        LambdaUpdateWrapper<ChatSession> updateWrapper = new LambdaUpdateWrapper<>();
-        updateWrapper.eq(ChatSession::getSessionId, sessionId);
-        updateWrapper.set(ChatSession::getLastMessage, lastMessage);
-        updateWrapper.set(ChatSession::getLastReceiveTime, now);
-        chatSessionMapper.update(updateWrapper);
         channelContextUtils.sendChatMessage(res);
         return res;
     }
