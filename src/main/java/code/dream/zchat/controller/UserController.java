@@ -3,9 +3,10 @@ package code.dream.zchat.controller;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.req.user.LoginReq;
 import code.dream.zchat.entity.req.user.RegisterReq;
+import code.dream.zchat.entity.req.user.UpdateAvatarReq;
+import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.user.CaptchaRes;
 import code.dream.zchat.entity.res.user.LoginRes;
-import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.interceptor.AllowPass;
 import code.dream.zchat.service.IUserService;
@@ -17,6 +18,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.MediaType;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -79,6 +81,13 @@ public class UserController {
     public Result<User> getUserInfo() {
         User user = UserContextUtils.getUser();
         return Result.success(user);
+    }
+
+    @PostMapping(value = "/updateAvatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "更新用户头像")
+    public Result<String> updateAvatar(@Valid UpdateAvatarReq updateAvatarReq) {
+        userService.updateAvatar(updateAvatarReq);
+        return Result.success("success");
     }
 
     // 校验验证码

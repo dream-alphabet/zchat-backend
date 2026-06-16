@@ -1,20 +1,27 @@
 package code.dream.zchat.service.impl;
 
+import code.dream.zchat.config.AppConfig;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.req.user.LoginReq;
 import code.dream.zchat.entity.req.user.RegisterReq;
+import code.dream.zchat.entity.req.user.UpdateAvatarReq;
 import code.dream.zchat.entity.res.user.LoginRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.service.IUserService;
+import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
+import code.dream.zchat.utils.UserContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.UUID;
+
+import static code.dream.zchat.entity.constants.Constants.AVATAR_FOLDER;
 
 /**
  * <p>
@@ -28,6 +35,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
     private final RedisUtils redisUtils;
+    private final AppConfig appConfig;
 
     @Override
     public void register(RegisterReq registerReq) {
@@ -80,5 +88,14 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         LoginRes loginRes = new LoginRes();
         loginRes.setToken(token);
         return loginRes;
+    }
+
+    @Override
+    public void updateAvatar(UpdateAvatarReq updateAvatarReq) {
+        // 新头像
+        MultipartFile avatar = updateAvatarReq.getAvatar();
+        String userId = UserContextUtils.getUser().getUserId();
+        // 保存头像到本地
+        FileTools.saveAvatar(avatar, userId, appConfig.getFileFolder() + "/" + AVATAR_FOLDER);
     }
 }

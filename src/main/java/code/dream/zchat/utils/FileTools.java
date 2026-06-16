@@ -8,6 +8,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.util.DigestUtils;
 import org.springframework.web.multipart.MultipartFile;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
 
@@ -102,6 +104,46 @@ public class FileTools {
     }
 
     /**
+     * 保存头像到本地
+     *
+     * @param avatar 用户头像/群聊封面
+     * @param contactId 联系人id
+     * @param target 目标目录
+     */
+    public static void saveAvatar(MultipartFile avatar, String contactId, String target) {
+        // 校验头像大小
+        validateFileSize(FileTypeEnum.IMAGE, avatar.getSize());
+        try {
+            // 从MultipartFile获取输入流并读取为 BufferedImage
+            BufferedImage image = ImageIO.read(avatar.getInputStream());
+            // 检查图片是否读取成功
+            if (image == null) {
+                throw new AppException("无法读取图片文件");
+            }
+            // 判断目录是否存在，不存在就创建
+            File dir = new File(target);
+            if (!dir.exists()) {
+                boolean flag = dir.mkdirs();
+                if (!flag) {
+                    log.error("头像目录创建失败, path: {}", target);
+                    throw new AppException("文件保存失败");
+                }
+            }
+            // 输出文件
+            File outputFile = new File(target, contactId + ".jpg");
+            // 以jpg格式写入
+            boolean result = ImageIO.write(image, "jpg", outputFile);
+            if (!result) {
+                log.error("头像格式转换失败, path: {}", outputFile.getAbsolutePath());
+                throw new AppException("图片格式转换失败");
+            }
+        } catch (IOException e) {
+            log.error("更新头像失败", e);
+            throw new AppException("更新头像失败");
+        }
+    }
+
+    /**
      * 生成视频封面
      * @param savePath 视频文件保存路径
      * @param fileId 文件id
@@ -113,7 +155,11 @@ public class FileTools {
             // 封面输出文件
             File outputFile = new File(outputPath);
             // 确保父目录存在
-            outputFile.getParentFile().mkdirs();
+            boolean flag = outputFile.getParentFile().mkdirs();
+            if (!flag) {
+                log.error("视频封面目录创建失败, path: {}", target);
+                throw new AppException("文件保存失败");
+            }
             String ffmpeg = Loader.load(org.bytedeco.ffmpeg.ffmpeg.class);
             ProcessBuilder extractBuilder = new ProcessBuilder(ffmpeg, "-i", savePath, "-f", "image2", "-ss", "1", "-frames:v", "1", "-y", outputPath);
             extractBuilder.inheritIO().start().waitFor();

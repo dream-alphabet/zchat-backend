@@ -145,7 +145,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             String lastMessage = messageContent;
             // 系统通知群聊不需要表示谁说的
             if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
-                lastMessage += (contactTypeEnum == UserContactTypeEnum.GROUP ? sender.getNickname() + ": " : "") + lastMessage;
+                lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? sender.getNickname() + ": " : "") + lastMessage;
             }
             LambdaUpdateWrapper<ChatSession> updateWrapper = new LambdaUpdateWrapper<>();
             updateWrapper.eq(ChatSession::getSessionId, sessionId);
