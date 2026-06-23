@@ -7,8 +7,8 @@ import org.springframework.util.DigestUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
-import static code.dream.zchat.entity.constants.Constants.GROUP_ID_LENGTH;
-import static code.dream.zchat.entity.constants.Constants.USER_ID_LENGTH;
+import static code.dream.zchat.constants.Constants.GROUP_ID_LENGTH;
+import static code.dream.zchat.constants.Constants.USER_ID_LENGTH;
 
 /**
  * 字符串工具类

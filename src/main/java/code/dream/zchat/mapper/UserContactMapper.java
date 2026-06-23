@@ -22,4 +22,6 @@ public interface UserContactMapper extends BaseMapper<UserContact> {
     List<UserContactRes> getUserContactList(String userId, Integer contactType);
 
     UserContactRes getUserContact(String userId, String contactId, Integer contactType);
+
+    List<UserContactRes> searchContact(String userId, String keywords);
 }

@@ -23,7 +23,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
-import static code.dream.zchat.entity.constants.Constants.MESSAGE_FOLDER;
+import static code.dream.zchat.constants.Constants.MESSAGE_FOLDER;
 
 /**
  * <p>

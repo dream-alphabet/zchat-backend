@@ -1,7 +1,5 @@
 server:
   port: ${app.web-port}
-  servlet:
-    context-path: /api
 
 spring:
   application:
@@ -48,18 +46,16 @@ logging:
   file:
     path: "logs/${spring.application.name}"
 
-# springdoc-openapi项目访问访问地址: http://127.0.0.1:8080/doc.html
+# 接口文档配置
 springdoc:
-  swagger-ui:
-    # 配置swagger-ui.html/UI界面的访问路径,默认为/swagger-ui.html
-    path: /swagger-ui.html
-    # 接口文档中的tags排序规则,默认为alpha,可选值为alpha(按字母顺序排序)或as-is(按照在代码中定义的顺序排序)
-    tags-sorter: alpha
-    # 接口排序规则
-    operations-sorter: alpha
+  # api文档json格式输出
   api-docs:
-    # 配置api-docs的访问路径,访问这个路径会返回openapi数据(json格式)
     path: /v3/api-docs
+knife4j: # knife4j的增强配置，不需要增强可以不配
+  enable: true    # 开启knife4j,无需添加@EnableKnife4j注解
+  setting:
+    language: zh_cn   #中文
+    swagger-model-name: 实体列表   #默认为: Swagger Models
 
 # 应用相关设置
 app:

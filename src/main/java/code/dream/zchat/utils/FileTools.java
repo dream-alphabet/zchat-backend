@@ -13,7 +13,7 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
 
-import static code.dream.zchat.entity.constants.Constants.*;
+import static code.dream.zchat.constants.Constants.*;
 
 /**
  * 文件工具类

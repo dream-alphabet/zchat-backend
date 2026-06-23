@@ -2,6 +2,7 @@ package code.dream.zchat.service;
 
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
+import code.dream.zchat.entity.req.contact.SearchContactReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
@@ -27,4 +28,6 @@ public interface IUserContactService extends IService<UserContact> {
     void handleApply(HandleApplyReq handleApplyReq);
 
     List<UserContactRes> getContactList(Integer contactType);
+
+    List<UserContactRes> searchContact(SearchContactReq searchContactReq);
 }

@@ -16,7 +16,8 @@ public enum MessageTypeEnum {
     VIDEO_CALL(2, "", "视频通话"),
     VOICE_CALL(3, "", "视频通话"),
     RTC_SIGNAL(4, "", "webrtc信令消息"),
-    SYSTEM_NOTICE(5, "", "系统通知");
+    SYSTEM_NOTICE(5, "", "系统通知"),
+    PERSONAL_CARD(6, "[联系人信息]", "个人卡片");
 
     private final Integer type;
     private final String initMsg;

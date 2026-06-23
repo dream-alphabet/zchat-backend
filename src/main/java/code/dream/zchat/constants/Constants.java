@@ -1,7 +1,8 @@
-package code.dream.zchat.entity.constants;
+package code.dream.zchat.constants;
 
 import java.util.List;
 
+// 业务常量类
 public class Constants {
     // 用户id长度
     public static final int USER_ID_LENGTH = 12;

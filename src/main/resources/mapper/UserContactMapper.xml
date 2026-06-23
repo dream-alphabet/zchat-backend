@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.UserContactMapper">
-
     <select id="getUserContactList" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
         SELECT uc.contact_id,
                CASE
@@ -28,5 +27,14 @@
           AND uc.contact_type = #{contactType}
           AND uc.contact_id = #{contactId}
           AND uc.status = 1;
+    </select>
+    <select id="searchContact" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
+        SELECT uc.contact_id, u.nickname AS contact_name
+        FROM user_contact uc
+                 INNER JOIN user u ON uc.contact_id = u.user_id
+        WHERE uc.user_id = #{userId}
+          AND uc.contact_type = 0
+          AND uc.status = 1
+          AND MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE);
     </select>
 </mapper>

@@ -2,6 +2,7 @@ package code.dream.zchat.controller;
 
 import code.dream.zchat.entity.req.contact.ApplyListReq;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
+import code.dream.zchat.entity.req.contact.SearchContactReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
 import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.common.Result;
@@ -78,5 +79,12 @@ public class ContactController {
     ) {
         List<UserContactRes> list = userContactService.getContactList(contactType);
         return Result.success(list);
+    }
+
+    @GetMapping("/search")
+    @Operation(summary = "搜索好友")
+    public Result<List<UserContactRes>> searchContact(@Valid SearchContactReq searchContactReq) {
+        List<UserContactRes> result = userContactService.searchContact(searchContactReq);
+        return Result.success(result);
     }
 }

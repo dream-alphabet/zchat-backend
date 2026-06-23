@@ -8,7 +8,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.concurrent.TimeUnit;
 
-import static code.dream.zchat.entity.constants.Constants.*;
+import static code.dream.zchat.constants.Constants.*;
 
 /**
  * redis工具类

@@ -21,7 +21,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.util.UUID;
 
-import static code.dream.zchat.entity.constants.Constants.AVATAR_FOLDER;
+import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
 
 /**
  * <p>

@@ -25,8 +25,8 @@ import org.springframework.web.bind.annotation.*;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-import static code.dream.zchat.entity.constants.Constants.CAPTCHA_EXPIRE_TIME;
-import static code.dream.zchat.entity.constants.Constants.CAPTCHA_KEY;
+import static code.dream.zchat.constants.Constants.CAPTCHA_EXPIRE_TIME;
+import static code.dream.zchat.constants.Constants.CAPTCHA_KEY;
 
 /**
  * 用户接口

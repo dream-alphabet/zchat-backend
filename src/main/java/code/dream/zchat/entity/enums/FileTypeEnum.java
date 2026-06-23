@@ -3,8 +3,8 @@ package code.dream.zchat.entity.enums;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 
-import static code.dream.zchat.entity.constants.Constants.SUPPORTED_IMAGE_FORMATS;
-import static code.dream.zchat.entity.constants.Constants.SUPPORTED_VIDEO_FORMATS;
+import static code.dream.zchat.constants.Constants.SUPPORTED_IMAGE_FORMATS;
+import static code.dream.zchat.constants.Constants.SUPPORTED_VIDEO_FORMATS;
 
 /**
  * 文件类型枚举

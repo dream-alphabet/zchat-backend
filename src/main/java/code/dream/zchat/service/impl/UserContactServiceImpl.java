@@ -4,6 +4,7 @@ import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
+import code.dream.zchat.entity.req.contact.SearchContactReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
@@ -206,6 +207,15 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         // 当前用户
         User user = UserContextUtils.getUser();
         return userContactMapper.getUserContactList(user.getUserId(), contactType);
+    }
+
+    @Override
+    public List<UserContactRes> searchContact(SearchContactReq searchContactReq) {
+        // 当前用户id
+        String userId = UserContextUtils.getUser().getUserId();
+        // 搜索关键词
+        String keywords = searchContactReq.getKeywords();
+        return userContactMapper.searchContact(userId, keywords);
     }
 
     // 添加联系人

@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
-import static code.dream.zchat.entity.constants.Constants.TOKEN_HEADER;
+import static code.dream.zchat.constants.Constants.TOKEN_HEADER;
 
 /**
  * 鉴权拦截器
