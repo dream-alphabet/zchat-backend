@@ -35,4 +35,6 @@ public class ChatMessageRes {
     private Long fileSize;
     @Schema(description = "状态 0:正在发送 1:已发送")
     private Integer status;
+    @Schema(description = "附加数据, json格式")
+    private String data;
 }

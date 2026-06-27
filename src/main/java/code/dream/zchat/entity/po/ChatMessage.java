@@ -104,4 +104,10 @@ public class ChatMessage implements Serializable {
      */
     @TableField("status")
     private Integer status;
+
+    /**
+     * 消息附加数据，某些消息类型可能有附加数据，json格式
+     */
+    @TableField("data")
+    private String data;
 }

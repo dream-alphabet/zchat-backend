@@ -91,6 +91,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         chatMessage.setMessageContent(messageContent);
         chatMessage.setContactId(contactId);
         chatMessage.setContactType(contactType);
+        chatMessage.setData(sendMsgReq.getData());
         // 系统通知不能设置发送方id
         if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
             chatMessage.setSendUserId(senderUserId);
