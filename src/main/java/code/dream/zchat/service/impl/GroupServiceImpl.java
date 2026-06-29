@@ -1,5 +1,6 @@
 package code.dream.zchat.service.impl;
 
+import code.dream.zchat.config.AppConfig;
 import code.dream.zchat.entity.enums.GroupStatusEnum;
 import code.dream.zchat.entity.enums.JoinTypeEnum;
 import code.dream.zchat.entity.enums.UserContactStatusEnum;
@@ -15,6 +16,7 @@ import code.dream.zchat.mapper.ChatSessionUserMapper;
 import code.dream.zchat.mapper.GroupMapper;
 import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.service.IGroupService;
+import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
@@ -23,6 +25,9 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
 
 /**
  * <p>
@@ -39,6 +44,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     private final ChatSessionUserMapper chatSessionUserMapper;
     private final UserContactMapper userContactMapper;
     private final ChannelContextUtils channelContextUtils;
+    private final AppConfig appConfig;
 
     @Override
     @Transactional
@@ -55,6 +61,12 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         String currId = UserContextUtils.getUser().getUserId();
         // 群公告
         String groupNotice = createGroupReq.getGroupNotice();
+        // 群封面
+        MultipartFile cover = createGroupReq.getCover();
+        // 保存群封面
+        if (cover != null) {
+            FileTools.saveAvatar(cover, groupId, appConfig.getFileFolder() + "/" + AVATAR_FOLDER);
+        }
         long now = System.currentTimeMillis();
         // 新建群聊
         Group group = new Group();

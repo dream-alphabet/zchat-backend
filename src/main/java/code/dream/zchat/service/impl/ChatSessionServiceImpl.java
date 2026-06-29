@@ -11,6 +11,7 @@ import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IChatSessionService;
 import code.dream.zchat.utils.FileTools;
+import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -91,7 +92,10 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         chatMessage.setMessageContent(messageContent);
         chatMessage.setContactId(contactId);
         chatMessage.setContactType(contactType);
-        chatMessage.setData(sendMsgReq.getData());
+        String data = sendMsgReq.getData();
+        if (!StringTools.isEmpty(data)) {
+            chatMessage.setData(data);
+        }
         // 系统通知不能设置发送方id
         if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
             chatMessage.setSendUserId(senderUserId);
