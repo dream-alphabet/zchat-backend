@@ -2,7 +2,11 @@ package code.dream.zchat.service;
 
 import code.dream.zchat.entity.po.Group;
 import code.dream.zchat.entity.req.group.CreateGroupReq;
+import code.dream.zchat.entity.res.contact.UserContactRes;
+import code.dream.zchat.entity.res.group.GetGroupSettingsRes;
 import com.baomidou.mybatisplus.extension.service.IService;
+
+import java.util.List;
 
 /**
  * <p>
@@ -14,4 +18,8 @@ import com.baomidou.mybatisplus.extension.service.IService;
  */
 public interface IGroupService extends IService<Group> {
     void createGroup(CreateGroupReq createGroupReq);
+
+    GetGroupSettingsRes getGroupSettings(String groupId);
+
+    List<UserContactRes> searchMember(String groupId, String keywords);
 }

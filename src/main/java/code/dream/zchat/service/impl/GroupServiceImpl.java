@@ -10,6 +10,8 @@ import code.dream.zchat.entity.po.ChatSessionUser;
 import code.dream.zchat.entity.po.Group;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.req.group.CreateGroupReq;
+import code.dream.zchat.entity.res.contact.UserContactRes;
+import code.dream.zchat.entity.res.group.GetGroupSettingsRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.ChatSessionMapper;
 import code.dream.zchat.mapper.ChatSessionUserMapper;
@@ -26,6 +28,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+
+import java.util.List;
 
 import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
 
@@ -99,5 +103,24 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         userContact.setUpdateTime(now);
         userContactMapper.insert(userContact);
         channelContextUtils.addToGroup(currId, groupId);
+    }
+
+    @Override
+    public GetGroupSettingsRes getGroupSettings(String groupId) {
+        GetGroupSettingsRes res = new GetGroupSettingsRes();
+        Group group = getById(groupId);
+        // 群聊不存在
+        if (group == null) {
+            throw new AppException("群聊不存在");
+        }
+        res.setGroup(group);
+        List<UserContactRes> groupMembers = userContactMapper.getGroupMembers(groupId);
+        res.setMembers(groupMembers);
+        return res;
+    }
+
+    @Override
+    public List<UserContactRes> searchMember(String groupId, String keywords) {
+        return userContactMapper.searchGroupMember(groupId, keywords);
     }
 }

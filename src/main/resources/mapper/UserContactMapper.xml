@@ -37,4 +37,21 @@
           AND uc.status = 1
           AND MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE);
     </select>
+    <select id="getGroupMembers" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
+        SELECT u.user_id AS contact_id, u.nickname AS contact_name
+        FROM user_contact uc
+                 LEFT JOIN user u ON uc.user_id = u.user_id
+        WHERE contact_id = #{groupId}
+          AND contact_type = 1
+          AND status = 1;
+    </select>
+    <select id="searchGroupMember" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
+        SELECT uc.user_id AS contact_id, u.nickname AS contact_name
+        FROM user_contact uc
+                 INNER JOIN user u ON uc.user_id = u.user_id
+        WHERE uc.contact_id = #{groupId}
+          AND uc.contact_type = 1
+          AND uc.status = 1
+          AND MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE);
+    </select>
 </mapper>
