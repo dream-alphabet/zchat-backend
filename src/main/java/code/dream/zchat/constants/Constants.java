@@ -8,6 +8,8 @@ public class Constants {
     public static final int USER_ID_LENGTH = 12;
     // 群聊id长度
     public static final int GROUP_ID_LENGTH = 12;
+    // 用户持有的token的redis key前缀
+    public static final String USER_TOKEN_KEY = "user_token:";
     // token的redis key前缀
     public static final String TOKEN_REDIS_KEY = "user:token:";
     // token过期时间(7天)

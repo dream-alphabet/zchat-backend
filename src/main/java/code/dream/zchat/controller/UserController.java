@@ -92,7 +92,11 @@ public class UserController {
 
     // 校验验证码
     private void verifyCaptcha(String captchaKey, String captchaValue) {
-        if (!captchaValue.equals(redisTemplate.opsForValue().get(CAPTCHA_KEY + captchaKey))) {
+        String key = CAPTCHA_KEY + captchaKey;
+        if (Boolean.FALSE.equals(redisTemplate.hasKey(key))) {
+            throw new AppException("验证码已过期");
+        }
+        if (!captchaValue.equals(redisTemplate.opsForValue().get(key))) {
             throw new AppException("验证码错误");
         }
     }

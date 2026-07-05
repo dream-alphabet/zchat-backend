@@ -82,9 +82,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         if (heartbeat != null) {
             throw new AppException("该账号已在别处登录");
         }
+        // 删除上一次登录的token
+        redisUtils.removeUserToken(user.getUserId());
         // 生成token并存入redis
         String token = UUID.randomUUID().toString();
         redisUtils.setUserInfo(token, user);
+        redisUtils.setUserToken(user.getUserId(), token);
         LoginRes loginRes = new LoginRes();
         loginRes.setToken(token);
         return loginRes;

@@ -37,6 +37,46 @@ public class RedisUtils {
     }
 
     /**
+     * 删除用户信息
+     * @param token token
+     */
+    public void removeUserInfo(String token) {
+        redisTemplate.delete(TOKEN_REDIS_KEY + token);
+    }
+
+    /**
+     * 设置用户持有的token
+     * @param userId 用户id
+     * @param token token
+     */
+    public void setUserToken(String userId, String token) {
+        redisTemplate.opsForValue().set(USER_TOKEN_KEY + userId, token, TOKEN_EXPIRE_TIME, TimeUnit.SECONDS);
+    }
+
+    /**
+     * 获取用户持有的token
+     * @param userId 用户id
+     * @return token
+     */
+    public String getUserToken(String userId) {
+        return redisTemplate.opsForValue().get(USER_TOKEN_KEY + userId);
+    }
+
+    /**
+     * 删除用户持有的token
+     * @param userId 用户id
+     */
+    public void removeUserToken(String userId) {
+        String token = getUserToken(userId);
+        // token存在
+        if (!StringTools.isEmpty(token)) {
+            // 删除登录凭证
+            redisTemplate.delete(USER_TOKEN_KEY + userId);
+            removeUserInfo(token);
+        }
+    }
+
+    /**
      * 保存心跳
      * @param userId 用户id
      */
