@@ -41,4 +41,6 @@ public class Constants {
     public static final String AVATAR_FOLDER = "avatar";
     // 消息文件存放目录
     public static final String MESSAGE_FOLDER = "messages";
+    // 请求开始时间key
+    public static final String REQUEST_START_TIME_KEY = "request_start_time";
 }

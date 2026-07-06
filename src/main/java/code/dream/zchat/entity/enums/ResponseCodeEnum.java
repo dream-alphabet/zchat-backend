@@ -13,7 +13,8 @@ public enum ResponseCodeEnum {
     NOT_FOUND(404, "请求地址不存在"),
     INTERNAL_ERROR(500, "服务器内部错误, 请联系开发者"),
     PARAMETER_ERROR(601, "请求参数错误"),
-    BUSINESS_ERROR(602, "业务异常");
+    BUSINESS_ERROR(602, "业务异常"),
+    UNAUTHORIZED(401, "未登录");
 
     private final int code;
     private final String message;
