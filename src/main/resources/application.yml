@@ -46,6 +46,17 @@ logging:
   file:
     path: "logs/${spring.application.name}"
 
+# 应用指标监控配置
+management:
+  endpoints:
+    web:
+      # 暴露的端点, 示例：http://localhost:8080/actuator/health
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: always
+
 # 接口文档配置
 springdoc:
   # api文档json格式输出

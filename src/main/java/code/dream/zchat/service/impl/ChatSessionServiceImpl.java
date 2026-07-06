@@ -1,6 +1,7 @@
 package code.dream.zchat.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
+import code.dream.zchat.collector.ChatMessageMetricsCollector;
 import code.dream.zchat.config.AppConfig;
 import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
@@ -46,6 +47,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private final AppConfig appConfig;
     private final GroupMapper groupMapper;
     private final ChatSessionMapper chatSessionMapper;
+    private final ChatMessageMetricsCollector chatMessageMetricsCollector;
 
     @Override
     public List<ChatSessionRes> getSessionList() {
@@ -152,6 +154,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
                 lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? sender.getNickname() + ": " : "") + lastMessage;
             }
+            // 如果是用户发送的消息，收集对应指标
+            chatMessageMetricsCollector.recordChatMessage(chatMessage);
             LambdaUpdateWrapper<ChatSession> updateWrapper = new LambdaUpdateWrapper<>();
             updateWrapper.eq(ChatSession::getSessionId, sessionId);
             updateWrapper.set(ChatSession::getLastMessage, lastMessage);
