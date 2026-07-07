@@ -1,5 +1,6 @@
 package code.dream.zchat.config;
 
+import code.dream.zchat.interceptor.ApiMetricsInterceptor;
 import code.dream.zchat.interceptor.AuthInterceptor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -16,10 +17,26 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @RequiredArgsConstructor
 public class WebMvcConfiguration implements WebMvcConfigurer {
     private final AuthInterceptor authInterceptor;
+    private final ApiMetricsInterceptor apiMetricsInterceptor;
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         log.info("正在添加自定义拦截器...");
+        // 添加api指标收集拦截器
+        registry.addInterceptor(apiMetricsInterceptor)
+                .addPathPatterns("/**")  // 默认拦截所有请求
+                // 排除接口文档地址
+                .excludePathPatterns(
+                        "/error",
+                        "/favicon.ico",
+                        "/v2/**",
+                        "/v3/**",
+                        "/swagger-resources/**",
+                        "/swagger-ui.html",
+                        "/webjars/**",
+                        "/doc.html"
+                );
+        // 添加鉴权拦截器
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/**")  // 默认拦截所有请求
                 // 排除接口文档地址

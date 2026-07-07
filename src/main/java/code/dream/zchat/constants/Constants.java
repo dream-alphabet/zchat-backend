@@ -43,4 +43,6 @@ public class Constants {
     public static final String MESSAGE_FOLDER = "messages";
     // 请求开始时间key
     public static final String REQUEST_START_TIME_KEY = "request_start_time";
+    // 请求错误码key
+    public static final String REQUEST_ERROR_CODE_KEY = "request_error_code";
 }
