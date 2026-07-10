@@ -3,7 +3,7 @@ server:
 
 spring:
   application:
-    name: ZChat
+    name: zchat
   profiles:
     active: dev
   # 数据库连接配置
@@ -48,6 +48,9 @@ logging:
 
 # 应用指标监控配置
 management:
+  metrics:
+    tags:
+      app: ${spring.application.name}
   endpoints:
     web:
       # 暴露的端点, 示例：http://localhost:8080/actuator/health

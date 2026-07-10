@@ -67,6 +67,8 @@ public class ApiMetricsCollector {
                 Timer
                         .builder("api_response_duration")
                         .description("api接口响应时间")
+                        .publishPercentileHistogram()  // 启用直方图桶
+                        .publishPercentiles(0.5, 0.95, 0.99)  // 客户端计算的百分位
                         .tag("url", url)
                         .tag("method", method)
                         .tag("status", String.valueOf(status))

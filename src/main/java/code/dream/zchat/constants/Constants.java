@@ -41,6 +41,8 @@ public class Constants {
     public static final String AVATAR_FOLDER = "avatar";
     // 消息文件存放目录
     public static final String MESSAGE_FOLDER = "messages";
+    // 消息撤回时间限制(5分钟)
+    public static final long RECALL_MESSAGE_LIMIT = 5 * 60 * 1000L;
     // 请求开始时间key
     public static final String REQUEST_START_TIME_KEY = "request_start_time";
     // 请求错误码key

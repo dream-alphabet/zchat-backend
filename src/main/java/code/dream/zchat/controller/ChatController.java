@@ -10,16 +10,14 @@ import code.dream.zchat.service.IChatMessageService;
 import code.dream.zchat.service.IChatSessionService;
 import code.dream.zchat.utils.UserContextUtils;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
@@ -56,5 +54,12 @@ public class ChatController {
     public Result<PageRes<ChatMessageRes>> getMessageList(@Valid GetMsgListReq getMsgListReq) {
         PageRes<ChatMessageRes> result = chatMessageService.getMsgList(getMsgListReq);
         return Result.success(result);
+    }
+
+    @GetMapping("/message/recall/{messageId}")
+    @Operation(summary = "撤回消息")
+    public Result<String> recall(@Schema(description = "消息id") @PathVariable("messageId") Long messageId) {
+        chatMessageService.recall(messageId);
+        return Result.success("success");
     }
 }

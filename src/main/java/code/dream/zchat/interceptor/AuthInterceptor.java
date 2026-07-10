@@ -1,5 +1,6 @@
 package code.dream.zchat.interceptor;
 
+import cn.hutool.core.convert.ConvertException;
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.exception.UnauthorizedException;
@@ -38,38 +39,28 @@ public class AuthInterceptor implements HandlerInterceptor {
         String token = request.getHeader(TOKEN_HEADER);
         log.info("登录校验, token: {}", token);
         boolean allowPass = canAllowPass(handlerMethod);
-        // token为空根据是否有AllowPass注解返回
-        if (StringTools.isEmpty(token)) {
-            if (!allowPass) {
-                response.setStatus(HttpStatus.UNAUTHORIZED.value());
-                // 这里抛出异常，记录api_error
-                throw new UnauthorizedException();
-            }
+        // 允许未登录请求，直接放行
+        if (allowPass) {
             return true;
         }
+        // 从redis中找到用户信息
         String userInfo = redisUtils.getUserInfo(token);
         if (StringTools.isEmpty(userInfo)) {
-            if (!allowPass) {
-                response.setStatus(HttpStatus.UNAUTHORIZED.value());
-                // 这里抛出异常，记录api_error
-                throw new UnauthorizedException();
-            }
-            return true;
+            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+            // 这里抛出异常，记录api_error
+            throw new UnauthorizedException();
         }
         try {
             // 解析userInfo
             User user = JSONUtil.toBean(userInfo, User.class);
             UserContextUtils.setUser(user);
             return true;
-        } catch (Exception e) {
+        } catch (ConvertException e) {
             // 解析登录用户信息失败
             log.error("解析登录用户信息失败, userInfo: {}", userInfo);
-            if (!allowPass) {
-                response.setStatus(HttpStatus.UNAUTHORIZED.value());
-                // 这里抛出异常，记录api_error
-                throw new UnauthorizedException();
-            }
-            return true;
+            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+            // 这里抛出异常，记录api_error
+            throw new UnauthorizedException();
         }
     }
 

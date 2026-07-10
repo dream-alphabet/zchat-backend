@@ -16,4 +16,6 @@ import com.baomidou.mybatisplus.extension.service.IService;
  */
 public interface IChatMessageService extends IService<ChatMessage> {
     PageRes<ChatMessageRes> getMsgList(GetMsgListReq getMsgListReq);
+
+    void recall(Long messageId);
 }

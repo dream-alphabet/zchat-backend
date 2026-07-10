@@ -188,6 +188,12 @@ public class ChannelContextUtils {
         }
     }
 
+    // 撤回消息
+    public void recallMessage(ChatMessageRes chatMessage) {
+        ServerMsg serverMsg = new ServerMsg(ServerMsgTypeEnum.RECALL_MESSAGE.getType(), chatMessage);
+        sendToClient(serverMsg, chatMessage.getContactType(), chatMessage.getContactId());
+    }
+
     /**
      * 发送消息到客户端
      *
