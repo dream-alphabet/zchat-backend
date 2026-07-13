@@ -7,6 +7,8 @@ import lombok.Data;
 public class UserContactRes {
     @Schema(description = "联系人id")
     private String contactId;
+    @Schema(description = "联系人类型")
+    private Integer contactType;
     @Schema(description = "联系人昵称")
     private String contactName;
 }

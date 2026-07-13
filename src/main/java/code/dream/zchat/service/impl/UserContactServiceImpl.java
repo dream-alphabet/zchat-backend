@@ -215,7 +215,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         String userId = UserContextUtils.getUser().getUserId();
         // 搜索关键词
         String keywords = searchContactReq.getKeywords();
-        return userContactMapper.searchContact(userId, keywords);
+        // 要搜索的联系人类型
+        Integer contactType = searchContactReq.getContactType();
+        return userContactMapper.searchContact(userId, keywords, contactType);
     }
 
     // 添加联系人

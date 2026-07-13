@@ -82,7 +82,7 @@ public class ContactController {
     }
 
     @GetMapping("/search")
-    @Operation(summary = "搜索好友")
+    @Operation(summary = "搜索联系人")
     public Result<List<UserContactRes>> searchContact(@Valid SearchContactReq searchContactReq) {
         List<UserContactRes> result = userContactService.searchContact(searchContactReq);
         return Result.success(result);

@@ -1,20 +1,18 @@
 package code.dream.zchat.service.impl;
 
+import cn.hutool.core.bean.BeanUtil;
+import code.dream.zchat.collector.ChatMessageMetricsCollector;
 import code.dream.zchat.entity.enums.MessageStatusEnum;
 import code.dream.zchat.entity.enums.MessageTypeEnum;
 import code.dream.zchat.entity.enums.UserContactStatusEnum;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
-import code.dream.zchat.entity.po.ChatMessage;
-import code.dream.zchat.entity.po.ChatSessionUser;
-import code.dream.zchat.entity.po.User;
-import code.dream.zchat.entity.po.UserContact;
+import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.chat.GetMsgListReq;
+import code.dream.zchat.entity.req.chat.ShareMsgReq;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.exception.AppException;
-import code.dream.zchat.mapper.ChatMessageMapper;
-import code.dream.zchat.mapper.ChatSessionUserMapper;
-import code.dream.zchat.mapper.UserContactMapper;
+import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IChatMessageService;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
@@ -26,6 +24,9 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.ArrayUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Objects;
 
 import static code.dream.zchat.constants.Constants.RECALL_MESSAGE_LIMIT;
 
@@ -43,7 +44,10 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
     private final ChatMessageMapper chatMessageMapper;
     private final UserContactMapper userContactMapper;
     private final ChatSessionUserMapper chatSessionUserMapper;
+    private final ChatSessionMapper chatSessionMapper;
     private final ChannelContextUtils channelContextUtils;
+    private final ChatMessageMetricsCollector chatMessageMetricsCollector;
+    private final GroupMapper groupMapper;
 
     @Override
     public PageRes<ChatMessageRes> getMsgList(GetMsgListReq getMsgListReq) {
@@ -74,6 +78,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
     }
 
     @Override
+    @Transactional
     public void recall(Long messageId) {
         // 检查消息是否存在和消息类型
         ChatMessageRes message = chatMessageMapper.selectChatMessageById(messageId);
@@ -108,5 +113,73 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         update(updateWrapper);
         // 向接收方发送撤回消息通知
         channelContextUtils.recallMessage(message);
+        // 更新会话的lastMessage
+        LambdaUpdateWrapper<ChatSession> updateSessionWrapper = new LambdaUpdateWrapper<>();
+        updateSessionWrapper.eq(ChatSession::getSessionId, message.getSessionId());
+        updateSessionWrapper.set(ChatSession::getLastMessage, message.getSendUserNickname() + "撤回了一条消息");
+        updateSessionWrapper.set(ChatSession::getLastReceiveTime, now);
+        chatSessionMapper.update(updateSessionWrapper);
+    }
+
+    @Override
+    public ChatMessageRes share(ShareMsgReq shareMsgReq) {
+        ChatMessage message = getById(shareMsgReq.getMessageId());
+        // 参数校验
+        if (message == null) {
+            throw new AppException("消息不存在");
+        }
+        if (!MessageStatusEnum.SENT.getStatus().equals(message.getStatus())) {
+            throw new AppException("消息未发送");
+        }
+        Integer contactType = shareMsgReq.getContactType();
+        UserContactTypeEnum contactTypeEnum = UserContactTypeEnum.getByType(contactType);
+        if (contactTypeEnum == null) {
+            throw new AppException("联系人类型无效");
+        }
+        String contactId = shareMsgReq.getContactId();
+        // 查询会话
+        User currUser = UserContextUtils.getUser();
+        String currUserId = currUser.getUserId();
+        LambdaQueryWrapper<ChatSessionUser> queryWrapper = new LambdaQueryWrapper<>();
+        queryWrapper.eq(ChatSessionUser::getUserId, currUserId);
+        queryWrapper.eq(ChatSessionUser::getContactId, contactId);
+        ChatSessionUser chatSessionUser = chatSessionUserMapper.selectOne(queryWrapper);
+        if (chatSessionUser == null) {
+            throw new AppException("会话不存在");
+        }
+        // 因为是转发消息，只需要修改发送方和接收方相关信息
+        String sessionId = chatSessionUser.getSessionId();
+        long now = System.currentTimeMillis();
+        message.setMessageId(null);
+        message.setSessionId(sessionId);
+        message.setSendUserId(currUserId);
+        message.setSendTime(now);
+        message.setContactId(contactId);
+        message.setContactType(contactTypeEnum.getType());
+        // 插入消息
+        save(message);
+        // 更新lastMessage和lastReceiveTime
+        String lastMessage = message.getMessageContent();
+        // 系统通知群聊不需要表示谁说的
+        if (!Objects.equals(message.getMessageType(), MessageTypeEnum.SYSTEM_NOTICE.getType())) {
+            lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? currUser.getNickname() + ": " : "") + lastMessage;
+        }
+        // 如果是用户发送的消息，收集对应指标
+        chatMessageMetricsCollector.recordChatMessage(message);
+        LambdaUpdateWrapper<ChatSession> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.eq(ChatSession::getSessionId, sessionId);
+        updateWrapper.set(ChatSession::getLastMessage, lastMessage);
+        updateWrapper.set(ChatSession::getLastReceiveTime, now);
+        chatSessionMapper.update(updateWrapper);
+        // 封装响应数据
+        ChatMessageRes res = BeanUtil.copyProperties(message, ChatMessageRes.class);
+        res.setSendUserNickname(currUser.getNickname());
+        // 如果是群聊, 设置一下contactName
+        if (contactTypeEnum == UserContactTypeEnum.GROUP) {
+            Group group = groupMapper.selectById(contactId);
+            res.setContactName(group.getGroupName());
+        }
+        channelContextUtils.sendChatMessage(res);
+        return res;
     }
 }

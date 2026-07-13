@@ -2,7 +2,7 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.UserContactMapper">
     <select id="getUserContactList" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT uc.contact_id,
+        SELECT uc.contact_id, uc.contact_type,
                CASE
                    WHEN uc.contact_type = 0 THEN u.nickname
                    WHEN uc.contact_type = 1 THEN gi.group_name
@@ -15,7 +15,7 @@
           AND uc.status = 1;
     </select>
     <select id="getUserContact" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT uc.contact_id,
+        SELECT uc.contact_id, uc.contact_type,
                CASE
                    WHEN uc.contact_type = 0 THEN u.nickname
                    WHEN uc.contact_type = 1 THEN gi.group_name
@@ -29,16 +29,35 @@
           AND uc.status = 1;
     </select>
     <select id="searchContact" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT uc.contact_id, u.nickname AS contact_name
+        SELECT uc.contact_id, uc.contact_type,
+        CASE
+        WHEN uc.contact_type = 0 THEN u.nickname
+        WHEN uc.contact_type = 1 THEN gi.group_name
+        END AS contact_name
         FROM user_contact uc
-                 INNER JOIN user u ON uc.contact_id = u.user_id
+        LEFT JOIN user u ON uc.contact_id = u.user_id AND uc.contact_type = 0
+        LEFT JOIN group_info gi ON uc.contact_id = gi.group_id AND uc.contact_type = 1
         WHERE uc.user_id = #{userId}
-          AND uc.contact_type = 0
-          AND uc.status = 1
-          AND MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE);
+        <if test="contactType != null">
+            AND uc.contact_type = #{contactType}
+        </if>
+        AND uc.status = 1
+        <if test="contactType == 0">
+            AND MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+        </if>
+        <if test="contactType == 1">
+            AND MATCH(gi.group_name) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+        </if>
+        <if test="contactType == null">
+            AND (
+            MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+            OR
+            MATCH(gi.group_name) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+            )
+        </if>
     </select>
     <select id="getGroupMembers" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT u.user_id AS contact_id, u.nickname AS contact_name
+        SELECT u.user_id AS contact_id, uc.contact_type, u.nickname AS contact_name
         FROM user_contact uc
                  LEFT JOIN user u ON uc.user_id = u.user_id
         WHERE contact_id = #{groupId}
@@ -46,7 +65,7 @@
           AND status = 1;
     </select>
     <select id="searchGroupMember" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT uc.user_id AS contact_id, u.nickname AS contact_name
+        SELECT uc.user_id AS contact_id, uc.contact_type, u.nickname AS contact_name
         FROM user_contact uc
                  INNER JOIN user u ON uc.user_id = u.user_id
         WHERE uc.contact_id = #{groupId}

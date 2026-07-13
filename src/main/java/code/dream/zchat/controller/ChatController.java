@@ -2,6 +2,7 @@ package code.dream.zchat.controller;
 
 import code.dream.zchat.entity.req.chat.GetMsgListReq;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
+import code.dream.zchat.entity.req.chat.ShareMsgReq;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.entity.res.common.PageRes;
@@ -61,5 +62,12 @@ public class ChatController {
     public Result<String> recall(@Schema(description = "消息id") @PathVariable("messageId") Long messageId) {
         chatMessageService.recall(messageId);
         return Result.success("success");
+    }
+
+    @PostMapping("/message/share")
+    @Operation(summary = "转发消息")
+    public Result<ChatMessageRes> share(@Valid @RequestBody ShareMsgReq shareMsgReq) {
+        ChatMessageRes message = chatMessageService.share(shareMsgReq);
+        return Result.success(message);
     }
 }
