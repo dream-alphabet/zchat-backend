@@ -54,7 +54,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             return true;
         }
         Group group = groupMapper.selectById(keyword);
-        return group != null;
+        // 群聊存在并且状态为正常
+        return group != null && GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus());
     }
 
     @Override
@@ -108,6 +109,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             }
         } else if (contactTypeEnum == UserContactTypeEnum.GROUP) {
             Group group = groupMapper.selectById(contactId);
+            if (GroupStatusEnum.DISSOLVE.getStatus().equals(group.getStatus())) {
+                throw new AppException("群聊已解散");
+            }
             if (JoinTypeEnum.DIRECT_ADD.getType().equals(group.getJoinType())) {
                 addContact(currUserId, contactId, contactTypeEnum.getType());
                 return JoinTypeEnum.DIRECT_ADD.getType();
@@ -218,6 +222,28 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         // 要搜索的联系人类型
         Integer contactType = searchContactReq.getContactType();
         return userContactMapper.searchContact(userId, keywords, contactType);
+    }
+
+    @Override
+    @Transactional
+    public void delContact(String contactId, Integer contactType) {
+        UserContactTypeEnum contactTypeEnum = UserContactTypeEnum.getByType(contactType);
+        if (contactTypeEnum == null) {
+            throw new AppException("联系人类型无效");
+        }
+        String userId = UserContextUtils.getUser().getUserId();
+        UserContact userContact = userContactMapper.findByUserIdAndContactId(userId, contactId);
+        if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+            throw new AppException("你和对方并不是好友");
+        }
+        // 删除会话
+        chatSessionUserMapper.deleteSessionUser(userId, contactId);
+        userContactMapper.updateUserContactStatus(userId, contactId, UserContactStatusEnum.DELETE.getStatus());
+        // 如果是好友类型，还需要修改另一边
+        if (contactTypeEnum == UserContactTypeEnum.USER) {
+            chatSessionUserMapper.deleteSessionUser(contactId, userId);
+            userContactMapper.updateUserContactStatus(contactId, userId, UserContactStatusEnum.BE_DELETED.getStatus());
+        }
     }
 
     // 添加联系人
@@ -361,6 +387,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         contactInfoRes.setContactType(UserContactTypeEnum.GROUP.getType());
         contactInfoRes.setContactName(group.getGroupName());
         contactInfoRes.setContactStatus(UserContactStatusEnum.NOT_FRIEND.getStatus());
+        contactInfoRes.setGroupStatus(group.getStatus());
         User currUser = UserContextUtils.getUser();
         // 获取联系人状态，如果为空，说明不是好友关系
         UserContact userContact = userContactMapper.findByUserIdAndContactId(currUser.getUserId(), group.getGroupId());

@@ -28,4 +28,6 @@ public interface UserContactMapper extends BaseMapper<UserContact> {
     List<UserContactRes> getGroupMembers(String groupId);
 
     List<UserContactRes> searchGroupMember(String groupId, String keywords);
+
+    void updateUserContactStatus(String userId, String contactId, int status);
 }

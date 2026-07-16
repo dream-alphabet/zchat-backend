@@ -73,4 +73,10 @@
           AND uc.status = 1
           AND MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE);
     </select>
+    <update id="updateUserContactStatus">
+        UPDATE user_contact
+        SET status = #{status}
+        WHERE user_id = #{userId}
+          AND contact_id = #{contactId};
+    </update>
 </mapper>

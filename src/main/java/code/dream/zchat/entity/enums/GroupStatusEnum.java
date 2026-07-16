@@ -9,6 +9,6 @@ public enum GroupStatusEnum {
     NORMAL(0, "正常"),
     DISSOLVE(1, "解散");
 
-    private final Integer type;
+    private final Integer status;
     private final String desc;
 }

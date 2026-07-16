@@ -30,4 +30,6 @@ public interface IUserContactService extends IService<UserContact> {
     List<UserContactRes> getContactList(Integer contactType);
 
     List<UserContactRes> searchContact(SearchContactReq searchContactReq);
+
+    void delContact(String contactId, Integer contactType);
 }

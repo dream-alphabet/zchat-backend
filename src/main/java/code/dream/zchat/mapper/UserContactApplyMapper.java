@@ -5,6 +5,7 @@ import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 
 /**
@@ -21,4 +22,7 @@ public interface UserContactApplyMapper extends BaseMapper<UserContactApply> {
     ContactApplyRes getContactApplyById(@Param("applyId") Integer applyId);
 
     Integer getUnreadCount(@Param("receiveUserId") String receiveUserId, @Param("lastOffTime") Long lastOffTime);
+
+    @Delete("delete from user_contact_apply where contact_id = #{groupId}")
+    void deleteByGroupId(String groupId);
 }

@@ -194,6 +194,18 @@ public class ChannelContextUtils {
         sendToClient(serverMsg, chatMessage.getContactType(), chatMessage.getContactId());
     }
 
+    // 群聊已解散
+    public void dissolveGroup(String groupId, ChatMessageRes message) {
+        ServerMsg serverMsg = new ServerMsg(ServerMsgTypeEnum.DISSOLVE_GROUP.getType(), message);
+        // 发送消息
+        sendToClient(serverMsg, UserContactTypeEnum.GROUP.getType(), groupId);
+        // 删除对应ChannelGroup
+        ChannelGroup group = GROUP_CHANNELS.remove(groupId);
+        if (group != null) {
+            group.clear();
+        }
+    }
+
     /**
      * 发送消息到客户端
      *

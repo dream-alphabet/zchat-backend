@@ -13,8 +13,10 @@ public class ContactInfoRes {
     private Integer contactStatus;
     @Schema(description = "联系人类型")
     private Integer contactType;
-    @Schema(description = "群聊人数", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    @Schema(description = "群聊人数", nullable = true)
     private Integer memberCount;
+    @Schema(description = "群聊状态", nullable = true)
+    private Integer groupStatus;
     @Schema(description = "会话id")
     private String sessionId;
 }

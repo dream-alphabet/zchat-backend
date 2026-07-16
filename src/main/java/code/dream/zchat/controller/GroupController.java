@@ -52,4 +52,11 @@ public class GroupController {
         List<UserContactRes> result = groupService.searchMember(groupId, keywords);
         return Result.success(result);
     }
+
+    @GetMapping("/dissolve/{groupId}")
+    @Operation(summary = "解散群聊")
+    public Result<String> dissolve(@Schema(description = "群聊id") @PathVariable String groupId) {
+        groupService.dissolve(groupId);
+        return Result.success("success");
+    }
 }

@@ -22,4 +22,6 @@ public interface IGroupService extends IService<Group> {
     GetGroupSettingsRes getGroupSettings(String groupId);
 
     List<UserContactRes> searchMember(String groupId, String keywords);
+
+    void dissolve(String groupId);
 }

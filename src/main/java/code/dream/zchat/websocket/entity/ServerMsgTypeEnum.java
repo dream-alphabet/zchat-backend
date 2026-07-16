@@ -13,7 +13,8 @@ public enum ServerMsgTypeEnum {
     CONTACT_APPLY("联系人申请", "contactApply"),
     ADD_CONTACT("新增联系人/群聊", "addContact"),
     UNREAD_COUNT("消息未读数量", "unreadCount"),
-    RECALL_MESSAGE("撤回消息", "recallMessage");
+    RECALL_MESSAGE("撤回消息", "recallMessage"),
+    DISSOLVE_GROUP("群聊已解散", "dissolveGroup");
 
     private final String desc;
     private final String type;

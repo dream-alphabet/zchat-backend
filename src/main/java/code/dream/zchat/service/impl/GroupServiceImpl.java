@@ -1,28 +1,22 @@
 package code.dream.zchat.service.impl;
 
+import cn.hutool.core.bean.BeanUtil;
 import code.dream.zchat.config.AppConfig;
-import code.dream.zchat.entity.enums.GroupStatusEnum;
-import code.dream.zchat.entity.enums.JoinTypeEnum;
-import code.dream.zchat.entity.enums.UserContactStatusEnum;
-import code.dream.zchat.entity.enums.UserContactTypeEnum;
-import code.dream.zchat.entity.po.ChatSession;
-import code.dream.zchat.entity.po.ChatSessionUser;
-import code.dream.zchat.entity.po.Group;
-import code.dream.zchat.entity.po.UserContact;
+import code.dream.zchat.entity.enums.*;
+import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.group.CreateGroupReq;
+import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.entity.res.group.GetGroupSettingsRes;
 import code.dream.zchat.exception.AppException;
-import code.dream.zchat.mapper.ChatSessionMapper;
-import code.dream.zchat.mapper.ChatSessionUserMapper;
-import code.dream.zchat.mapper.GroupMapper;
-import code.dream.zchat.mapper.UserContactMapper;
+import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IGroupService;
 import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -48,7 +42,9 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     private final ChatSessionUserMapper chatSessionUserMapper;
     private final UserContactMapper userContactMapper;
     private final ChannelContextUtils channelContextUtils;
+    private final UserContactApplyMapper userContactApplyMapper;
     private final AppConfig appConfig;
+    private final ChatMessageMapper chatMessageMapper;
 
     @Override
     @Transactional
@@ -79,7 +75,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         group.setGroupNotice(groupNotice);
         group.setGroupOwnerId(currId);
         group.setJoinType(JoinTypeEnum.NEED_CHECK.getType());
-        group.setStatus(GroupStatusEnum.NORMAL.getType());
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
         group.setCreateTime(now);
         save(group);
         // 新增会话
@@ -122,5 +118,59 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     @Override
     public List<UserContactRes> searchMember(String groupId, String keywords) {
         return userContactMapper.searchGroupMember(groupId, keywords);
+    }
+
+    @Override
+    @Transactional
+    public void dissolve(String groupId) {
+        Group group = getById(groupId);
+        // 参数校验
+        if (group == null) {
+            throw new AppException("群聊不存在");
+        }
+        if (!GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+            throw new AppException("群聊状态异常");
+        }
+        // 只有群主才可以解散群聊
+        String currUserId = UserContextUtils.getUser().getUserId();
+        if (!currUserId.equals(group.getGroupOwnerId())) {
+            throw new AppException("只有群主才能解散群聊");
+        }
+        // 更新群聊状态为已解散
+        LambdaUpdateWrapper<Group> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.set(Group::getStatus, GroupStatusEnum.DISSOLVE.getStatus());
+        updateWrapper.eq(Group::getGroupId, groupId);
+        update(updateWrapper);
+        // 删除当前用户(群主)与群聊的联系人和会话信息
+        String sessionId = StringTools.getGroupChatSessionId(groupId);
+        userContactMapper.updateUserContactStatus(currUserId, groupId, UserContactStatusEnum.DELETE.getStatus());
+        chatSessionUserMapper.deleteSessionUser(currUserId, groupId);
+        // 删除所有群聊申请
+        userContactApplyMapper.deleteByGroupId(groupId);
+        // 新增一个系统通知("群聊已解散")
+        long now = System.currentTimeMillis();
+        String messageContent = "群聊已解散";
+        ChatMessage chatMessage = new ChatMessage();
+        chatMessage.setSessionId(sessionId);
+        chatMessage.setMessageType(MessageTypeEnum.SYSTEM_NOTICE.getType());
+        chatMessage.setMessageContent(messageContent);
+        chatMessage.setContactId(groupId);
+        chatMessage.setContactType(UserContactTypeEnum.GROUP.getType());
+        chatMessage.setStatus(MessageStatusEnum.SENT.getStatus());
+        chatMessage.setSendTime(now);
+        chatMessageMapper.insert(chatMessage);
+        // 更新会话lastMessage
+        LambdaUpdateWrapper<ChatSession> updateSessionWrapper = new LambdaUpdateWrapper<>();
+        updateSessionWrapper.eq(ChatSession::getSessionId, sessionId);
+        updateSessionWrapper.set(ChatSession::getLastMessage, messageContent);
+        updateSessionWrapper.set(ChatSession::getLastReceiveTime, now);
+        chatSessionMapper.update(updateSessionWrapper);
+        ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
+        res.setSendUserId(currUserId);
+        res.setContactName(group.getGroupName());
+        // 通知其他群成员群聊已解散
+        channelContextUtils.dissolveGroup(groupId, res);
+        // 这里的策略是暂且保留其他群成员和群聊的好友关系
+        // 前端页面会显示群聊已解散，用户可以自行删除群聊
     }
 }

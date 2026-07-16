@@ -28,4 +28,10 @@
         WHERE csu.user_id = #{userId}
           AND csu.session_id = #{sessionId};
     </select>
+    <delete id="deleteSessionUser">
+        DELETE
+        FROM chat_session_user
+        WHERE user_id = #{userId}
+          AND contact_id = #{contactId};
+    </delete>
 </mapper>

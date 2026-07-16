@@ -87,4 +87,14 @@ public class ContactController {
         List<UserContactRes> result = userContactService.searchContact(searchContactReq);
         return Result.success(result);
     }
+
+    @GetMapping("/delete")
+    @Operation(summary = "删除联系人")
+    public Result<String> delContact(
+            @NotNull @Schema(description = "联系人id") @RequestParam String contactId,
+            @NotNull @Schema(description = "联系人类型") @RequestParam Integer contactType
+    ) {
+        userContactService.delContact(contactId, contactType);
+        return Result.success("success");
+    }
 }

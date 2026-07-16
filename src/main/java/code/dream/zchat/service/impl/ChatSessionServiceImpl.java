@@ -84,6 +84,15 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         if (chatSessionUser == null) {
             throw new AppException("会话不存在");
         }
+        String groupName = "";
+        // 如果是群聊, 检查是否已解散
+        if (contactTypeEnum == UserContactTypeEnum.GROUP) {
+            Group group = groupMapper.selectById(contactId);
+            groupName = group.getGroupName();
+            if (!GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+                throw new AppException("群聊状态异常");
+            }
+        }
         String sessionId = chatSessionUser.getSessionId();
         String messageContent = sendMsgReq.getMessageContent();
         // 插入消息
@@ -155,7 +164,9 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                 lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? sender.getNickname() + ": " : "") + lastMessage;
             }
             // 如果是用户发送的消息，收集对应指标
-            chatMessageMetricsCollector.recordChatMessage(chatMessage);
+            if (chatMessage.getSendUserId() != null) {
+                chatMessageMetricsCollector.recordChatMessage(chatMessage);
+            }
             LambdaUpdateWrapper<ChatSession> updateWrapper = new LambdaUpdateWrapper<>();
             updateWrapper.eq(ChatSession::getSessionId, sessionId);
             updateWrapper.set(ChatSession::getLastMessage, lastMessage);
@@ -166,8 +177,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         res.setSendUserNickname(sender.getNickname());
         // 如果是群聊, 设置一下contactName
         if (contactTypeEnum == UserContactTypeEnum.GROUP) {
-            Group group = groupMapper.selectById(contactId);
-            res.setContactName(group.getGroupName());
+            res.setContactName(groupName);
         }
         channelContextUtils.sendChatMessage(res);
         return res;
