@@ -54,6 +54,8 @@ public class AuthInterceptor implements HandlerInterceptor {
             // 解析userInfo
             User user = JSONUtil.toBean(userInfo, User.class);
             UserContextUtils.setUser(user);
+            // 刷新token有效期
+            redisUtils.refreshToken(user, token);
             return true;
         } catch (ConvertException e) {
             // 解析登录用户信息失败

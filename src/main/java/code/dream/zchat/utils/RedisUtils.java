@@ -28,29 +28,11 @@ public class RedisUtils {
     }
 
     /**
-     * 设置用户信息
-     * @param token token
-     * @param user 用户信息
-     */
-    public void setUserInfo(String token, User user) {
-        redisTemplate.opsForValue().set(TOKEN_REDIS_KEY + token, JSONUtil.toJsonStr(user), TOKEN_EXPIRE_TIME, TimeUnit.SECONDS);
-    }
-
-    /**
      * 删除用户信息
      * @param token token
      */
     public void removeUserInfo(String token) {
         redisTemplate.delete(TOKEN_REDIS_KEY + token);
-    }
-
-    /**
-     * 设置用户持有的token
-     * @param userId 用户id
-     * @param token token
-     */
-    public void setUserToken(String userId, String token) {
-        redisTemplate.opsForValue().set(USER_TOKEN_KEY + userId, token, TOKEN_EXPIRE_TIME, TimeUnit.SECONDS);
     }
 
     /**
@@ -74,6 +56,16 @@ public class RedisUtils {
             redisTemplate.delete(USER_TOKEN_KEY + userId);
             removeUserInfo(token);
         }
+    }
+
+    /**
+     * 刷新token ttl
+     * @param user 用户信息
+     * @param token token
+     */
+    public void refreshToken(User user, String token) {
+        redisTemplate.opsForValue().set(TOKEN_REDIS_KEY + token, JSONUtil.toJsonStr(user), TOKEN_EXPIRE_TIME, TimeUnit.SECONDS);
+        redisTemplate.opsForValue().set(USER_TOKEN_KEY + user.getUserId(), token, TOKEN_EXPIRE_TIME, TimeUnit.SECONDS);
     }
 
     /**

@@ -86,8 +86,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         redisUtils.removeUserToken(user.getUserId());
         // 生成token并存入redis
         String token = UUID.randomUUID().toString();
-        redisUtils.setUserInfo(token, user);
-        redisUtils.setUserToken(user.getUserId(), token);
+        redisUtils.refreshToken(user, token);
         LoginRes loginRes = new LoginRes();
         loginRes.setToken(token);
         return loginRes;
