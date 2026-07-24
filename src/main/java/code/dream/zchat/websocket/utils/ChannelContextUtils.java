@@ -1,5 +1,6 @@
 package code.dream.zchat.websocket.utils;
 
+import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
 import code.dream.zchat.entity.po.User;
@@ -204,6 +205,18 @@ public class ChannelContextUtils {
         if (group != null) {
             group.clear();
         }
+    }
+
+    // 修改群聊信息
+    public void updateGroup(String groupId, String sessionId, String groupName, List<ChatMessageRes> messageList) {
+        JSONObject data = new JSONObject();
+        data.set("groupId", groupId);
+        data.set("sessionId", sessionId);
+        data.set("groupName", groupName);
+        data.set("messageList", messageList);
+        ServerMsg serverMsg = new ServerMsg(ServerMsgTypeEnum.UPDATE_GROUP.getType(), data);
+        // 通知群成员
+        sendToClient(serverMsg, UserContactTypeEnum.GROUP.getType(), groupId);
     }
 
     /**

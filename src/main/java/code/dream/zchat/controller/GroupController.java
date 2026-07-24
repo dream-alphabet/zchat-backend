@@ -1,6 +1,7 @@
 package code.dream.zchat.controller;
 
 import code.dream.zchat.entity.req.group.CreateGroupReq;
+import code.dream.zchat.entity.req.group.UpdateGroupReq;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.entity.res.group.GetGroupSettingsRes;
@@ -57,6 +58,16 @@ public class GroupController {
     @Operation(summary = "解散群聊")
     public Result<String> dissolve(@Schema(description = "群聊id") @PathVariable String groupId) {
         groupService.dissolve(groupId);
+        return Result.success("success");
+    }
+
+    @PostMapping("/update/{groupId}")
+    @Operation(summary = "更新群聊信息")
+    public Result<String> update(
+            @Schema(description = "群聊id") @PathVariable String groupId,
+            @RequestBody UpdateGroupReq updateGroupReq
+    ) {
+        groupService.updateGroup(groupId, updateGroupReq);
         return Result.success("success");
     }
 }

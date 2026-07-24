@@ -2,6 +2,7 @@ package code.dream.zchat.service;
 
 import code.dream.zchat.entity.po.Group;
 import code.dream.zchat.entity.req.group.CreateGroupReq;
+import code.dream.zchat.entity.req.group.UpdateGroupReq;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.entity.res.group.GetGroupSettingsRes;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -24,4 +25,6 @@ public interface IGroupService extends IService<Group> {
     List<UserContactRes> searchMember(String groupId, String keywords);
 
     void dissolve(String groupId);
+
+    void updateGroup(String groupId, UpdateGroupReq updateGroupReq);
 }

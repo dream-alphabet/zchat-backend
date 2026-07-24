@@ -5,6 +5,7 @@ import code.dream.zchat.config.AppConfig;
 import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.group.CreateGroupReq;
+import code.dream.zchat.entity.req.group.UpdateGroupReq;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.entity.res.group.GetGroupSettingsRes;
@@ -23,6 +24,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
@@ -148,8 +150,51 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         // 删除所有群聊申请
         userContactApplyMapper.deleteByGroupId(groupId);
         // 新增一个系统通知("群聊已解散")
+        ChatMessageRes res = insertGroupSystemMsg(groupId, sessionId, currUserId, group, "群聊已解散");
+        // 通知其他群成员群聊已解散
+        channelContextUtils.dissolveGroup(groupId, res);
+        // 这里的策略是暂且保留其他群成员和群聊的好友关系
+        // 前端页面会显示群聊已解散，用户可以自行删除群聊
+    }
+
+    @Override
+    @Transactional
+    public void updateGroup(String groupId, UpdateGroupReq updateGroupReq) {
+        Group group = getById(groupId);
+        if (group == null || !GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+            throw new AppException("群聊不存在");
+        }
+        String currUserId = UserContextUtils.getUser().getUserId();
+        if (!currUserId.equals(group.getGroupOwnerId())) {
+            throw new AppException("只有群主才可以修改");
+        }
+        String groupName = updateGroupReq.getGroupName();
+        String groupNotice = updateGroupReq.getGroupNotice();
+        LambdaUpdateWrapper<Group> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.set(!StringTools.isEmpty(groupName), Group::getGroupName, groupName);
+        updateWrapper.set(!StringTools.isEmpty(groupNotice), Group::getGroupNotice, groupNotice);
+        updateWrapper.eq(Group::getGroupId, groupId);
+        update(updateWrapper);
+        String sessionId = StringTools.getGroupChatSessionId(groupId);
+        List<ChatMessageRes> messageList = new ArrayList<>();
+        // 新增系统通知：群主修改群名称为xxx
+        if (!StringTools.isEmpty(groupName)) {
+            String messageContent = "群主修改群名称为\"" + groupName + "\"";
+            ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, "", group, messageContent);
+            messageList.add(msg);
+        }
+        // 新增系统通知：群主修改了群公告
+        if (!StringTools.isEmpty(groupNotice)) {
+            ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, "", group, "群主修改了群公告");
+            messageList.add(msg);
+        }
+        // 通知群成员
+        channelContextUtils.updateGroup(groupId, sessionId, groupName, messageList);
+    }
+
+    // 插入群聊系统通知消息
+    private ChatMessageRes insertGroupSystemMsg(String groupId, String sessionId, String sendUserId, Group group, String messageContent) {
         long now = System.currentTimeMillis();
-        String messageContent = "群聊已解散";
         ChatMessage chatMessage = new ChatMessage();
         chatMessage.setSessionId(sessionId);
         chatMessage.setMessageType(MessageTypeEnum.SYSTEM_NOTICE.getType());
@@ -166,11 +211,8 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         updateSessionWrapper.set(ChatSession::getLastReceiveTime, now);
         chatSessionMapper.update(updateSessionWrapper);
         ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
-        res.setSendUserId(currUserId);
+        res.setSendUserId(sendUserId);
         res.setContactName(group.getGroupName());
-        // 通知其他群成员群聊已解散
-        channelContextUtils.dissolveGroup(groupId, res);
-        // 这里的策略是暂且保留其他群成员和群聊的好友关系
-        // 前端页面会显示群聊已解散，用户可以自行删除群聊
+        return res;
     }
 }

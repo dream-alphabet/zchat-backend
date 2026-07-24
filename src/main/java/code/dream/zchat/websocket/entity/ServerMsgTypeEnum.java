@@ -14,7 +14,8 @@ public enum ServerMsgTypeEnum {
     ADD_CONTACT("新增联系人/群聊", "addContact"),
     UNREAD_COUNT("消息未读数量", "unreadCount"),
     RECALL_MESSAGE("撤回消息", "recallMessage"),
-    DISSOLVE_GROUP("群聊已解散", "dissolveGroup");
+    DISSOLVE_GROUP("群聊已解散", "dissolveGroup"),
+    UPDATE_GROUP("修改群聊信息", "updateGroup");
 
     private final String desc;
     private final String type;
