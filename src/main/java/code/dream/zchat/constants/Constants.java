@@ -47,4 +47,8 @@ public class Constants {
     public static final String REQUEST_START_TIME_KEY = "request_start_time";
     // 请求错误码key
     public static final String REQUEST_ERROR_CODE_KEY = "request_error_code";
+    // 音视频通话锁key
+    public static final String RTC_LOCK = "rtc_lock:";
+    // 音视频通话开始时间key
+    public static final String RTC_START_TIME_KEY = "rtc_start_time:";
 }

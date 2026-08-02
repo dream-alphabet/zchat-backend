@@ -1,5 +1,6 @@
 package code.dream.zchat.utils;
 
+import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.po.User;
 import lombok.RequiredArgsConstructor;
@@ -91,5 +92,44 @@ public class RedisUtils {
      */
     public String getHeartbeat(String userId) {
         return redisTemplate.opsForValue().get(HEARTBEAT_KEY + userId);
+    }
+
+    /**
+     * 尝试音视频通话加锁(一个用户同时只能跟一个人通话)
+     * @param userId 用户id
+     * @return 是否加锁成功
+     */
+    public boolean tryRtcLock(String userId) {
+        return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(RTC_LOCK + userId, "1"));
+    }
+
+    /**
+     * 音视频通话解锁
+     * @param userId 用户id
+     */
+    public void rtcUnlock(String userId) {
+        redisTemplate.delete(RTC_LOCK + userId);
+    }
+
+    /**
+     * 记录音视频通话开始时间
+     * @param sessionId 会话id
+     * @param messageId 消息id
+     */
+    public void setRtcStartTime(String sessionId, Object messageId) {
+        JSONObject data = new JSONObject();
+        data.set("messageId", messageId);
+        data.set("startTime", System.currentTimeMillis());
+        redisTemplate.opsForValue().set(RTC_START_TIME_KEY + sessionId, data.toString());
+    }
+
+    /**
+     * 删除音视频通话开始时间
+     * @param sessionId 会话id
+     */
+    public String removeRtcStartTime(String sessionId) {
+        String data = redisTemplate.opsForValue().get(RTC_START_TIME_KEY + sessionId);
+        redisTemplate.delete(RTC_START_TIME_KEY + sessionId);
+        return data;
     }
 }

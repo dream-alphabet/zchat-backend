@@ -6,6 +6,7 @@ import code.dream.zchat.websocket.entity.UnreadCountDO;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 
@@ -25,4 +26,7 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     List<UnreadCountDO> getUnreadCount(@Param("userId") String userId,
                                        @Param("groupIds") List<String> groupIds,
                                        @Param("lastOffTime") Long lastOffTime);
+
+    @Update("update zchat.chat_message set data = #{data} where message_id = #{messageId}")
+    void updateMessageData(@Param("messageId") Long messageId, @Param("data") String data);
 }

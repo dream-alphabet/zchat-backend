@@ -1,6 +1,8 @@
 package code.dream.zchat.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 import code.dream.zchat.collector.ChatMessageMetricsCollector;
 import code.dream.zchat.config.AppConfig;
 import code.dream.zchat.entity.enums.*;
@@ -12,6 +14,7 @@ import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IChatSessionService;
 import code.dream.zchat.utils.FileTools;
+import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
@@ -48,6 +51,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private final GroupMapper groupMapper;
     private final ChatSessionMapper chatSessionMapper;
     private final ChatMessageMetricsCollector chatMessageMetricsCollector;
+    private final RedisUtils redisUtils;
 
     @Override
     public List<ChatSessionRes> getSessionList() {
@@ -95,6 +99,24 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         String sessionId = chatSessionUser.getSessionId();
         String messageContent = sendMsgReq.getMessageContent();
+        // 如果是音视频通话
+        if (messageTypeEnum == MessageTypeEnum.VIDEO_CALL || messageTypeEnum == MessageTypeEnum.VOICE_CALL) {
+            if (contactTypeEnum != UserContactTypeEnum.USER) {
+                throw new AppException("目前仅支持好友间音视频通话");
+            }
+            if (redisUtils.getHeartbeat(contactId) == null) {
+                throw new AppException("对方不在线");
+            }
+            // 尝试给通话双方加锁，加锁失败说明正在通话
+            if (!redisUtils.tryRtcLock(senderUserId)) {
+                throw new AppException("对方忙");
+            }
+            if (!redisUtils.tryRtcLock(contactId)) {
+                // 因为对方正在通话，无法建立连接，释放刚刚获取的呼叫方锁
+                redisUtils.rtcUnlock(senderUserId);
+                throw new AppException("对方忙");
+            }
+        }
         // 插入消息
         long now = System.currentTimeMillis();
         ChatMessage chatMessage = new ChatMessage();
@@ -172,6 +194,23 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             updateWrapper.set(ChatSession::getLastMessage, lastMessage);
             updateWrapper.set(ChatSession::getLastReceiveTime, now);
             chatSessionMapper.update(updateWrapper);
+        } else {
+            // 发送的是webrtc信令消息
+            JSONObject rtcSignal = JSONUtil.parseObj(messageContent);
+            Object signalType = rtcSignal.get("type");
+            JSONObject signalData = rtcSignal.getJSONObject("data");
+            // 如果是挂断，释放双方的锁, 记录通话持续时间
+            if (RTCSignalEnum.CALL_END.getType().equals(signalType)) {
+                JSONObject rtcData = JSONUtil.parseObj(redisUtils.removeRtcStartTime(sessionId));
+                redisUtils.rtcUnlock(senderUserId);
+                redisUtils.rtcUnlock(contactId);
+                long startTime = rtcData.getLong("startTime");
+                rtcData.set("duration", System.currentTimeMillis() - startTime);
+                chatMessageMapper.updateMessageData(rtcData.getLong("messageId"), rtcData.toString());
+            } else if (RTCSignalEnum.ESTABLISHED.getType().equals(signalType)) {
+                // 连接建立成功，记录开始时间
+                redisUtils.setRtcStartTime(sessionId, signalData.get("messageId"));
+            }
         }
         ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
         res.setSendUserNickname(sender.getNickname());
