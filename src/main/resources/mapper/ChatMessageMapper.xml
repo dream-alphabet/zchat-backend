@@ -2,9 +2,10 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.ChatMessageMapper">
     <select id="selectChatMessages" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
-        SELECT cm.*, u.nickname AS send_user_nickname
+        SELECT cm.*, ifnull(uc.remark, u.nickname) AS send_user_nickname
         FROM chat_message cm
-                 LEFT JOIN user u ON cm.send_user_id = u.user_id
+        LEFT JOIN user u ON cm.send_user_id = u.user_id
+        left join user_contact uc on uc.user_id = #{currUserId} and uc.contact_id = cm.send_user_id and uc.status = 1
         WHERE session_id = #{sessionId}
         <if test="maxMessageId != null">
             and cm.message_id &lt; #{maxMessageId}
@@ -33,9 +34,10 @@
     </select>
     <select id="selectChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes"
             parameterType="java.lang.Long">
-        SELECT cm.*, u.nickname AS send_user_nickname
+        SELECT cm.*, ifnull(uc.remark, u.nickname) AS send_user_nickname
         FROM chat_message cm
-                 LEFT JOIN user u ON cm.send_user_id = u.user_id
+                 LEFT JOIN user u ON u.user_id = cm.send_user_id
+                 left join user_contact uc on uc.user_id = #{currUserId} and uc.contact_id = cm.send_user_id and uc.status = 1
         WHERE message_id = #{messageId}
     </select>
 </mapper>

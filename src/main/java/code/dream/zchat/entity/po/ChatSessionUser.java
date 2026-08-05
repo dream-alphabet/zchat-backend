@@ -44,10 +44,4 @@ public class ChatSessionUser implements Serializable {
      */
     @TableField("session_id")
     private String sessionId;
-
-    /**
-     * 联系人名称
-     */
-    @TableField("contact_name")
-    private String contactName;
 }

@@ -89,7 +89,6 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         chatSessionUser.setSessionId(sessionId);
         chatSessionUser.setUserId(currId);
         chatSessionUser.setContactId(groupId);
-        chatSessionUser.setContactName(groupName);
         chatSessionUserMapper.insert(chatSessionUser);
         // 新增联系人
         UserContact userContact = new UserContact();

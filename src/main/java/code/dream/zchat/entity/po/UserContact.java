@@ -1,8 +1,6 @@
 package code.dream.zchat.entity.po;
 
-import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
-import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -30,7 +28,7 @@ public class UserContact implements Serializable {
     /**
      * 用户ID
      */
-    @TableId(value = "user_id", type = IdType.AUTO)
+    @TableField("user_id")
     private String userId;
 
     /**
@@ -50,6 +48,12 @@ public class UserContact implements Serializable {
      */
     @TableField("status")
     private Integer status;
+
+    /**
+     * 备注，只有私聊有，可以为空
+     */
+    @TableField("remark")
+    private String remark;
 
     /**
      * 创建时间

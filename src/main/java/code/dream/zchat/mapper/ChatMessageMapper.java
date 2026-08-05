@@ -19,9 +19,9 @@ import java.util.List;
  * @since 2026-03-02
  */
 public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
-    IPage<ChatMessageRes> selectChatMessages(IPage<ChatMessageRes> page, @Param("sessionId") String sessionId, @Param("maxMessageId") Long maxMessageId);
+    IPage<ChatMessageRes> selectChatMessages(IPage<ChatMessageRes> page, @Param("sessionId") String sessionId, @Param("maxMessageId") Long maxMessageId, @Param("currUserId") String currUserId);
 
-    ChatMessageRes selectChatMessageById(@Param("messageId") Long messageId);
+    ChatMessageRes selectChatMessageById(@Param("messageId") Long messageId, @Param("currUserId") String currUserId);
 
     List<UnreadCountDO> getUnreadCount(@Param("userId") String userId,
                                        @Param("groupIds") List<String> groupIds,

@@ -108,10 +108,10 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                 throw new AppException("对方不在线");
             }
             // 尝试给通话双方加锁，加锁失败说明正在通话
-            if (!redisUtils.tryRtcLock(senderUserId)) {
+            if (!redisUtils.tryRtcLock(senderUserId, sessionId, contactId)) {
                 throw new AppException("对方忙");
             }
-            if (!redisUtils.tryRtcLock(contactId)) {
+            if (!redisUtils.tryRtcLock(contactId, sessionId, senderUserId)) {
                 // 因为对方正在通话，无法建立连接，释放刚刚获取的呼叫方锁
                 redisUtils.rtcUnlock(senderUserId);
                 throw new AppException("对方忙");
@@ -201,12 +201,15 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             JSONObject signalData = rtcSignal.getJSONObject("data");
             // 如果是挂断，释放双方的锁, 记录通话持续时间
             if (RTCSignalEnum.CALL_END.getType().equals(signalType)) {
-                JSONObject rtcData = JSONUtil.parseObj(redisUtils.removeRtcStartTime(sessionId));
                 redisUtils.rtcUnlock(senderUserId);
                 redisUtils.rtcUnlock(contactId);
-                long startTime = rtcData.getLong("startTime");
-                rtcData.set("duration", System.currentTimeMillis() - startTime);
-                chatMessageMapper.updateMessageData(rtcData.getLong("messageId"), rtcData.toString());
+                String rtcDataStr = redisUtils.removeRtcStartTime(sessionId);
+                if (!StringTools.isEmpty(rtcDataStr)) {
+                    JSONObject rtcData = JSONUtil.parseObj(rtcDataStr);
+                    long startTime = rtcData.getLong("startTime");
+                    rtcData.set("duration", System.currentTimeMillis() - startTime);
+                    chatMessageMapper.updateMessageData(rtcData.getLong("messageId"), rtcData.toString());
+                }
             } else if (RTCSignalEnum.ESTABLISHED.getType().equals(signalType)) {
                 // 连接建立成功，记录开始时间
                 redisUtils.setRtcStartTime(sessionId, signalData.get("messageId"));

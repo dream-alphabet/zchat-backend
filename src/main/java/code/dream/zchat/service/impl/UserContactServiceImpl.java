@@ -6,6 +6,7 @@ import code.dream.zchat.entity.req.chat.SendMsgReq;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
 import code.dream.zchat.entity.req.contact.SearchContactReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
+import code.dream.zchat.entity.req.contact.UpdateContactSettingReq;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
@@ -246,6 +247,26 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         }
     }
 
+    @Override
+    public void updateSetting(UpdateContactSettingReq updateContactSettingReq) {
+        String currUserId = UserContextUtils.getUser().getUserId();
+        String contactId = updateContactSettingReq.getContactId();
+        // 查询联系人
+        UserContact userContact = userContactMapper.findByUserIdAndContactId(currUserId, contactId);
+        if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+            throw new AppException("你与对方不是好友");
+        }
+        String remark = updateContactSettingReq.getRemark();
+        LambdaUpdateWrapper<UserContact> updateWrapper = new LambdaUpdateWrapper<>();
+        // 如果备注不为空
+        if (!StringTools.isEmpty(remark)) {
+            updateWrapper.set(UserContact::getRemark, remark);
+        }
+        updateWrapper.eq(UserContact::getUserId, currUserId);
+        updateWrapper.eq(UserContact::getContactId, contactId);
+        update(updateWrapper);
+    }
+
     // 添加联系人
     private void addContact(String applyUserId, String contactId, Integer contactType) {
         long now = System.currentTimeMillis();
@@ -293,12 +314,10 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             chatSessionMapper.insert(session);
         }
         // 添加用户和会话的关系
-        String contactName = getContactName(contactId, contactType);
         ChatSessionUser applySessionUser = new ChatSessionUser();
         applySessionUser.setUserId(applyUserId);
         applySessionUser.setContactId(contactId);
         applySessionUser.setSessionId(sessionId);
-        applySessionUser.setContactName(contactName);
         chatSessionUserMapper.insert(applySessionUser);
         User applyUser = userMapper.selectById(applyUserId);
         if (UserContactTypeEnum.USER.getType().equals(contactType)) {
@@ -306,7 +325,6 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             receiveSessionUser.setUserId(contactId);
             receiveSessionUser.setContactId(applyUserId);
             receiveSessionUser.setSessionId(sessionId);
-            receiveSessionUser.setContactName(applyUser.getNickname());
             chatSessionUserMapper.insert(receiveSessionUser);
         }
         // 如果是群聊，将用户加入ChannelGroup
@@ -346,24 +364,6 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         return userContactMapper.update(updateWrapper);
     }
 
-    // 获取联系人名称
-    private String getContactName(String contactId, Integer contactType) {
-        if (UserContactTypeEnum.USER.getType().equals(contactType)) {
-            User user = userMapper.selectById(contactId);
-            if (user == null) {
-                throw new AppException("用户信息不存在");
-            }
-            return user.getNickname();
-        } else if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
-            Group group = groupMapper.selectById(contactId);
-            if (group == null) {
-                throw new AppException("群聊信息不存在");
-            }
-            return group.getGroupName();
-        }
-        return null;
-    }
-
     private ContactInfoRes getUserContactInfo(User contact) {
         ContactInfoRes contactInfoRes = new ContactInfoRes();
         contactInfoRes.setContactId(contact.getUserId());
@@ -375,6 +375,11 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         // 有联系人状态
         if (userContact != null) {
             contactInfoRes.setContactStatus(userContact.getStatus());
+            // 如果是好友并且设置了备注
+            if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())
+                    && !StringTools.isEmpty(userContact.getRemark())) {
+                contactInfoRes.setContactName(userContact.getRemark());
+            }
         }
         // 设置会话id
         contactInfoRes.setSessionId(StringTools.getChatSessionId(new String[]{currUser.getUserId(), contact.getUserId()}));

@@ -1,6 +1,6 @@
 # 数据库相关配置
 db:
-  url: jdbc:mysql://192.168.200.130:3306/zchat?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+  url: jdbc:mysql://192.168.200.130:3306/zchat?useUnicode=true&characterEncoding=utf8&connectionCollation=utf8mb4_0900_ai_ci&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
   username: root
   password: root
 # redis配置

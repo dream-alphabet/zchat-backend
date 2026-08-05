@@ -6,12 +6,17 @@
         SELECT csu.*,
                cs.last_message,
                cs.last_receive_time,
-               CASE
-                   WHEN LEFT(csu.contact_id, 1) = 'U' THEN 0
-                   WHEN LEFT(csu.contact_id, 1) = 'G' THEN 1
-                   END AS contact_type
+               uc.contact_type AS contact_type,
+               uc.remark,
+               case
+                   when uc.contact_type = 0 then u.nickname
+                   when uc.contact_type = 1 then g.group_name
+                   end as origin_name
         FROM chat_session_user csu
                  LEFT JOIN chat_session cs ON csu.session_id = cs.session_id
+                 LEFT JOIN user_contact uc ON uc.user_id = #{userId} AND uc.contact_id = csu.contact_id
+                 left join user u on uc.contact_type = 0 and u.user_id = uc.contact_id
+                 left join group_info g on uc.contact_type = 1 and g.group_id = uc.contact_id
         WHERE csu.user_id = #{userId}
         ORDER BY cs.last_receive_time desc;
     </select>
@@ -19,12 +24,17 @@
         SELECT csu.*,
                cs.last_message,
                cs.last_receive_time,
-               CASE
-                   WHEN LEFT(csu.contact_id, 1) = 'U' THEN 0
-                   WHEN LEFT(csu.contact_id, 1) = 'G' THEN 1
-                   END AS contact_type
+               uc.contact_type AS contact_type,
+               uc.remark,
+               case
+                   when uc.contact_type = 0 then u.nickname
+                   when uc.contact_type = 1 then g.group_name
+                   end as origin_name
         FROM chat_session_user csu
                  LEFT JOIN chat_session cs ON csu.session_id = cs.session_id
+                 LEFT JOIN user_contact uc ON uc.user_id = #{userId} AND uc.contact_id = csu.contact_id
+                 left join user u on uc.contact_type = 0 and u.user_id = uc.contact_id
+                 left join group_info g on uc.contact_type = 1 and g.group_id = uc.contact_id
         WHERE csu.user_id = #{userId}
           AND csu.session_id = #{sessionId};
     </select>

@@ -4,6 +4,7 @@ import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
 import code.dream.zchat.entity.req.contact.SearchContactReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
+import code.dream.zchat.entity.req.contact.UpdateContactSettingReq;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -32,4 +33,6 @@ public interface IUserContactService extends IService<UserContact> {
     List<UserContactRes> searchContact(SearchContactReq searchContactReq);
 
     void delContact(String contactId, Integer contactType);
+
+    void updateSetting(UpdateContactSettingReq updateContactSettingReq);
 }

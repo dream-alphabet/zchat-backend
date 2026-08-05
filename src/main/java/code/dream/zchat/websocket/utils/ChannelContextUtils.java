@@ -10,6 +10,7 @@ import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.websocket.entity.*;
 import io.netty.channel.Channel;
 import io.netty.channel.group.ChannelGroup;
@@ -150,6 +151,22 @@ public class ChannelContextUtils {
         update.setUserId(userId);
         update.setLastOffTime(System.currentTimeMillis());
         userMapper.updateById(update);
+        // 检查用户是否正在音视频通话
+        String data = redisUtils.rtcUnlock(userId);
+        if (!StringTools.isEmpty(data)) {
+            JSONObject rtcData = JSONUtil.parseObj(data);
+            String sessionId = rtcData.getStr("sessionId");
+            String contactId = rtcData.getStr("contactId");
+            redisUtils.rtcUnlock(contactId);
+            String rtcStartTime = redisUtils.removeRtcStartTime(sessionId);
+            // 统计结束时间
+            if (!StringTools.isEmpty(rtcStartTime)) {
+                JSONObject rtcStartTimeData = JSONUtil.parseObj(rtcStartTime);
+                long startTime = rtcStartTimeData.getLong("startTime");
+                rtcStartTimeData.set("duration", System.currentTimeMillis() - startTime);
+                chatMessageMapper.updateMessageData(rtcData.getLong("messageId"), rtcData.toString());
+            }
+        }
     }
 
     /**

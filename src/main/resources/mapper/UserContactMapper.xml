@@ -2,11 +2,11 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.UserContactMapper">
     <select id="getUserContactList" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT uc.contact_id, uc.contact_type,
-               CASE
-                   WHEN uc.contact_type = 0 THEN u.nickname
-                   WHEN uc.contact_type = 1 THEN gi.group_name
-                   END AS contact_name
+        SELECT uc.*,
+               case
+                   when uc.contact_type = 0 then u.nickname
+                   when uc.contact_type = 1 then gi.group_name
+                   end as origin_name
         FROM user_contact uc
                  LEFT JOIN user u ON uc.contact_id = u.user_id AND uc.contact_type = 0
                  LEFT JOIN group_info gi ON uc.contact_id = gi.group_id AND uc.contact_type = 1
@@ -15,11 +15,11 @@
           AND uc.status = 1;
     </select>
     <select id="getUserContact" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT uc.contact_id, uc.contact_type,
-               CASE
-                   WHEN uc.contact_type = 0 THEN u.nickname
-                   WHEN uc.contact_type = 1 THEN gi.group_name
-                   END AS contact_name
+        SELECT uc.*,
+               case
+                   when uc.contact_type = 0 then u.nickname
+                   when uc.contact_type = 1 then gi.group_name
+                   end as origin_name
         FROM user_contact uc
                  LEFT JOIN user u ON uc.contact_id = u.user_id AND uc.contact_type = 0
                  LEFT JOIN group_info gi ON uc.contact_id = gi.group_id AND uc.contact_type = 1
@@ -29,11 +29,11 @@
           AND uc.status = 1;
     </select>
     <select id="searchContact" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT uc.contact_id, uc.contact_type,
-        CASE
-        WHEN uc.contact_type = 0 THEN u.nickname
-        WHEN uc.contact_type = 1 THEN gi.group_name
-        END AS contact_name
+        SELECT uc.*,
+        case
+        when uc.contact_type = 0 then u.nickname
+        when uc.contact_type = 1 then gi.group_name
+        end as origin_name
         FROM user_contact uc
         LEFT JOIN user u ON uc.contact_id = u.user_id AND uc.contact_type = 0
         LEFT JOIN group_info gi ON uc.contact_id = gi.group_id AND uc.contact_type = 1
@@ -55,6 +55,7 @@
             MATCH(gi.group_name) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
             )
         </if>
+        OR  MATCH(uc.remark) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
     </select>
     <select id="getGroupMembers" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
         SELECT u.user_id AS contact_id, uc.contact_type, u.nickname AS contact_name

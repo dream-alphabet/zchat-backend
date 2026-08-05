@@ -1,9 +1,6 @@
 package code.dream.zchat.controller;
 
-import code.dream.zchat.entity.req.contact.ApplyListReq;
-import code.dream.zchat.entity.req.contact.HandleApplyReq;
-import code.dream.zchat.entity.req.contact.SearchContactReq;
-import code.dream.zchat.entity.req.contact.SendApplyReq;
+import code.dream.zchat.entity.req.contact.*;
 import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
@@ -95,6 +92,13 @@ public class ContactController {
             @NotNull @Schema(description = "联系人类型") @RequestParam Integer contactType
     ) {
         userContactService.delContact(contactId, contactType);
+        return Result.success("success");
+    }
+
+    @PostMapping("/updateSetting")
+    @Operation(summary = "更新联系人设置")
+    public Result<String> updateContactSetting(@RequestBody UpdateContactSettingReq updateContactSettingReq) {
+        userContactService.updateSetting(updateContactSettingReq);
         return Result.success("success");
     }
 }

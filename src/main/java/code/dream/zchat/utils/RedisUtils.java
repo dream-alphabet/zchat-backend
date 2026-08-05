@@ -97,18 +97,26 @@ public class RedisUtils {
     /**
      * 尝试音视频通话加锁(一个用户同时只能跟一个人通话)
      * @param userId 用户id
+     * @param sessionId 会话id
+     * @param contactId 联系人id
      * @return 是否加锁成功
      */
-    public boolean tryRtcLock(String userId) {
-        return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(RTC_LOCK + userId, "1"));
+    public boolean tryRtcLock(String userId, String sessionId, String contactId) {
+        JSONObject data = new JSONObject();
+        data.set("sessionId", sessionId);
+        data.set("contactId", contactId);
+        return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(RTC_LOCK + userId, data.toString()));
     }
 
     /**
      * 音视频通话解锁
      * @param userId 用户id
+     * @return 记录的通话数据
      */
-    public void rtcUnlock(String userId) {
+    public String rtcUnlock(String userId) {
+        String data = redisTemplate.opsForValue().get(RTC_LOCK + userId);
         redisTemplate.delete(RTC_LOCK + userId);
+        return data;
     }
 
     /**

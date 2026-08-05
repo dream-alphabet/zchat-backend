@@ -74,14 +74,16 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         // 会话id
         String sessionId = chatSessionUser.getSessionId();
         IPage<ChatMessageRes> page = new Page<>(getMsgListReq.getPage(), getMsgListReq.getPageSize());
-        return PageRes.fromPage(chatMessageMapper.selectChatMessages(page, sessionId, getMsgListReq.getMaxMessageId()));
+        return PageRes.fromPage(chatMessageMapper.selectChatMessages(page, sessionId, getMsgListReq.getMaxMessageId(), currUserId));
     }
 
     @Override
     @Transactional
     public void recall(Long messageId) {
+        // 检查是不是当前用户发送的
+        User user = UserContextUtils.getUser();
         // 检查消息是否存在和消息类型
-        ChatMessageRes message = chatMessageMapper.selectChatMessageById(messageId);
+        ChatMessageRes message = chatMessageMapper.selectChatMessageById(messageId, user.getUserId());
         if (message == null) {
             throw new AppException("消息不存在");
         }
@@ -96,8 +98,6 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (!MessageStatusEnum.SENT.getStatus().equals(message.getStatus())) {
             throw new AppException("消息未发送");
         }
-        // 检查是不是当前用户发送的
-        User user = UserContextUtils.getUser();
         if (!user.getUserId().equals(message.getSendUserId())) {
             throw new AppException("不是您发送的消息");
         }

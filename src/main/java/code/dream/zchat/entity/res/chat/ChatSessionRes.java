@@ -11,8 +11,10 @@ public class ChatSessionRes {
     private String contactId;
     @Schema(description = "联系人类型")
     private Integer contactType;
-    @Schema(description = "联系人名称")
-    private String contactName;
+    @Schema(description = "备注")
+    private String remark;
+    @Schema(description = "联系人原始名称")
+    private String originName;
     @Schema(description = "最后一条消息")
     private String lastMessage;
     @Schema(description = "最后接受消息时间(时间戳毫秒)")
