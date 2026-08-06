@@ -115,6 +115,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                 throw new AppException("对方忙");
             }
         }
+        UserContact contact = userContactMapper.findByUserIdAndContactId(contactId, senderUserId);
         // 插入消息
         long now = System.currentTimeMillis();
         ChatMessage chatMessage = new ChatMessage();
@@ -219,10 +220,16 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
         res.setSendUserNickname(sender.getNickname());
-        // 如果是群聊，需要把发送方的昵称设置为groupNickname
+        // 如果是群聊，需要把sendUserNickname设置为groupNickname
         if (contactTypeEnum == UserContactTypeEnum.GROUP
                 && !StringTools.isEmpty(userContact.getGroupNickname())) {
             res.setSendUserNickname(userContact.getGroupNickname());
+        }
+        // 如果是私聊，需要把sendUserNickname设置为备注(接收方设置发送方的备注)
+        if (contactTypeEnum == UserContactTypeEnum.USER) {
+            if (!StringTools.isEmpty(contact.getRemark())) {
+                res.setSendUserNickname(contact.getRemark());
+            }
         }
         channelContextUtils.sendChatMessage(res);
         return res;

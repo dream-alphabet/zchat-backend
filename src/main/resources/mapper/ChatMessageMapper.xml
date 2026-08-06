@@ -2,10 +2,22 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.ChatMessageMapper">
     <select id="selectChatMessages" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
-        SELECT cm.*, ifnull(uc.group_nickname, u.nickname) AS send_user_nickname
+        SELECT cm.*,
+        ifnull(
+        case
+        when cm.contact_type = 0 then uc2.remark
+        when cm.contact_type = 1 then uc1.group_nickname
+        end
+        , u.nickname
+        ) AS send_user_nickname
         FROM chat_message cm
-        LEFT JOIN user u ON cm.send_user_id = u.user_id
-        left join user_contact uc on uc.user_id = cm.send_user_id and uc.contact_id = cm.contact_id and uc.status = 1
+        LEFT JOIN user u ON u.user_id = cm.send_user_id
+        left join user_contact uc1
+        on uc1.user_id = cm.send_user_id and uc1.contact_id = cm.contact_id and uc1.status = 1 and
+        uc1.contact_type = 1
+        left join user_contact uc2
+        on uc2.user_id = cm.contact_id and uc2.contact_id = cm.send_user_id and uc2.status = 1 and
+        uc2.contact_type = 0
         WHERE session_id = #{sessionId}
         <if test="maxMessageId != null">
             and cm.message_id &lt; #{maxMessageId}
@@ -34,10 +46,22 @@
     </select>
     <select id="selectChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes"
             parameterType="java.lang.Long">
-        SELECT cm.*, ifnull(uc.group_nickname, u.nickname) AS send_user_nickname
+        SELECT cm.*,
+               ifnull(
+                       case
+                           when cm.contact_type = 0 then uc2.remark
+                           when cm.contact_type = 1 then uc1.group_nickname
+                           end
+                   , u.nickname
+               ) AS send_user_nickname
         FROM chat_message cm
                  LEFT JOIN user u ON u.user_id = cm.send_user_id
-                 left join user_contact uc on uc.user_id = cm.send_user_id and uc.contact_id = cm.contact_id and uc.status = 1
+                 left join user_contact uc1
+                           on uc1.user_id = cm.send_user_id and uc1.contact_id = cm.contact_id and uc1.status = 1 and
+                              uc1.contact_type = 1
+                 left join user_contact uc2
+                           on uc2.user_id = cm.contact_id and uc2.contact_id = cm.send_user_id and uc2.status = 1 and
+                              uc2.contact_type = 0
         WHERE message_id = #{messageId}
     </select>
 </mapper>
