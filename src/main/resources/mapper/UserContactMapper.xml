@@ -55,10 +55,18 @@
             MATCH(gi.group_name) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
             )
         </if>
-        OR  MATCH(uc.remark) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+        OR MATCH(uc.remark) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
     </select>
     <select id="getGroupMembers" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT u.user_id AS contact_id, uc.contact_type, u.nickname AS contact_name
+        SELECT uc.user_id,
+               uc.contact_id,
+               uc.contact_type,
+               uc.status,
+               uc.group_nickname,
+               uc.create_time,
+               uc.update_time,
+               uc.group_nickname as remark,
+               u.nickname        as origin_name
         FROM user_contact uc
                  LEFT JOIN user u ON uc.user_id = u.user_id
         WHERE contact_id = #{groupId}
@@ -66,13 +74,25 @@
           AND status = 1;
     </select>
     <select id="searchGroupMember" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
-        SELECT uc.user_id AS contact_id, uc.contact_type, u.nickname AS contact_name
+        SELECT uc.user_id,
+               uc.contact_id,
+               uc.contact_type,
+               uc.status,
+               uc.group_nickname,
+               uc.create_time,
+               uc.update_time,
+               uc.group_nickname as remark,
+               u.nickname        as origin_name
         FROM user_contact uc
                  INNER JOIN user u ON uc.user_id = u.user_id
         WHERE uc.contact_id = #{groupId}
           AND uc.contact_type = 1
           AND uc.status = 1
-          AND MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE);
+          AND (
+            MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+                OR
+            MATCH(uc.group_nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+            );
     </select>
     <update id="updateUserContactStatus">
         UPDATE user_contact

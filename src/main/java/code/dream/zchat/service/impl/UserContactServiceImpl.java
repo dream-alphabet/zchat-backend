@@ -257,11 +257,18 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             throw new AppException("你与对方不是好友");
         }
         String remark = updateContactSettingReq.getRemark();
+        String groupNickname = updateContactSettingReq.getGroupNickname();
         LambdaUpdateWrapper<UserContact> updateWrapper = new LambdaUpdateWrapper<>();
         // 如果备注不为空
         if (!StringTools.isEmpty(remark)) {
             updateWrapper.set(UserContact::getRemark, remark);
         }
+        // 如果设置了在群聊中的昵称
+        if (UserContactTypeEnum.GROUP.getType().equals(userContact.getContactType())
+                && !StringTools.isEmpty(groupNickname)) {
+            updateWrapper.set(UserContact::getGroupNickname, groupNickname);
+        }
+        updateWrapper.set(UserContact::getUpdateTime, System.currentTimeMillis());
         updateWrapper.eq(UserContact::getUserId, currUserId);
         updateWrapper.eq(UserContact::getContactId, contactId);
         update(updateWrapper);
@@ -398,6 +405,11 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         UserContact userContact = userContactMapper.findByUserIdAndContactId(currUser.getUserId(), group.getGroupId());
         if (userContact != null) {
             contactInfoRes.setContactStatus(userContact.getStatus());
+            // 如果是好友并且设置了备注
+            if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())
+                    && !StringTools.isEmpty(userContact.getRemark())) {
+                contactInfoRes.setContactName(userContact.getRemark());
+            }
         }
         // 获取群聊总人数
         LambdaQueryWrapper<UserContact> queryWrapper = new LambdaQueryWrapper<>();

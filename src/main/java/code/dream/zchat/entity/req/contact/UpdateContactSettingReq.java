@@ -9,4 +9,6 @@ public class UpdateContactSettingReq {
     private String contactId;
     @Schema(description = "备注", nullable = true)
     private String remark;
+    @Schema(description = "在群聊中的昵称", nullable = true)
+    private String groupNickname;
 }

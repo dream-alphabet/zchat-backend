@@ -88,11 +88,9 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         if (chatSessionUser == null) {
             throw new AppException("会话不存在");
         }
-        String groupName = "";
         // 如果是群聊, 检查是否已解散
         if (contactTypeEnum == UserContactTypeEnum.GROUP) {
             Group group = groupMapper.selectById(contactId);
-            groupName = group.getGroupName();
             if (!GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
                 throw new AppException("群聊状态异常");
             }
@@ -183,7 +181,11 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             String lastMessage = messageContent;
             // 系统通知群聊不需要表示谁说的
             if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
-                lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? sender.getNickname() + ": " : "") + lastMessage;
+                String nickname = sender.getNickname();
+                if (!StringTools.isEmpty(userContact.getGroupNickname())) {
+                    nickname = userContact.getGroupNickname();
+                }
+                lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? nickname + ": " : "") + lastMessage;
             }
             // 如果是用户发送的消息，收集对应指标
             if (chatMessage.getSendUserId() != null) {
@@ -217,9 +219,10 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
         res.setSendUserNickname(sender.getNickname());
-        // 如果是群聊, 设置一下contactName
-        if (contactTypeEnum == UserContactTypeEnum.GROUP) {
-            res.setContactName(groupName);
+        // 如果是群聊，需要把发送方的昵称设置为groupNickname
+        if (contactTypeEnum == UserContactTypeEnum.GROUP
+                && !StringTools.isEmpty(userContact.getGroupNickname())) {
+            res.setSendUserNickname(userContact.getGroupNickname());
         }
         channelContextUtils.sendChatMessage(res);
         return res;

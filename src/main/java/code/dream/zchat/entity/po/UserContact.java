@@ -50,10 +50,16 @@ public class UserContact implements Serializable {
     private Integer status;
 
     /**
-     * 备注，只有私聊有，可以为空
+     * 备注，可以为空
      */
     @TableField("remark")
     private String remark;
+
+    /**
+     * 在群聊中的昵称，可以为空
+     */
+    @TableField("group_nickname")
+    private String groupNickname;
 
     /**
      * 创建时间
