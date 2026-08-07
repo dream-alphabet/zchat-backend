@@ -10,6 +10,8 @@ import code.dream.zchat.entity.res.user.LoginRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.interceptor.AllowPass;
 import code.dream.zchat.service.IUserService;
+import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
 import com.wf.captcha.ArithmeticCaptcha;
 import io.swagger.v3.oas.annotations.Operation;
@@ -17,16 +19,11 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
-
-import static code.dream.zchat.constants.Constants.CAPTCHA_EXPIRE_TIME;
-import static code.dream.zchat.constants.Constants.CAPTCHA_KEY;
 
 /**
  * 用户接口
@@ -39,7 +36,7 @@ import static code.dream.zchat.constants.Constants.CAPTCHA_KEY;
 @Validated
 public class UserController {
     private final IUserService userService;
-    private final StringRedisTemplate redisTemplate;
+    private final RedisUtils redisUtils;
 
     @AllowPass
     @GetMapping("/captcha")
@@ -54,7 +51,7 @@ public class UserController {
         // 图形验证码key
         String captchaKey = UUID.randomUUID().toString();
         // 存入redis
-        redisTemplate.opsForValue().set(CAPTCHA_KEY + captchaKey, result, CAPTCHA_EXPIRE_TIME, TimeUnit.SECONDS);
+        redisUtils.setCaptcha(captchaKey, result);
         return Result.success(new CaptchaRes(captchaBase64, captchaKey));
     }
 
@@ -64,7 +61,7 @@ public class UserController {
     public Result<String> register(@Valid @RequestBody RegisterReq registerReq) {
         verifyCaptcha(registerReq.getCaptchaKey(), registerReq.getUserCaptcha());
         userService.register(registerReq);
-        return Result.success(null);
+        return Result.success("success");
     }
 
     @AllowPass
@@ -74,6 +71,15 @@ public class UserController {
         verifyCaptcha(loginReq.getCaptchaKey(), loginReq.getUserCaptcha());
         LoginRes loginRes = userService.login(loginReq);
         return Result.success(loginRes);
+    }
+
+    @GetMapping("/logout")
+    @Operation(summary = "退出登录")
+    public Result<String> logout() {
+        String userId = UserContextUtils.getUser().getUserId();
+        // 删除登录信息
+        redisUtils.removeUserToken(userId);
+        return Result.success("success");
     }
 
     @GetMapping("/userInfo")
@@ -92,11 +98,11 @@ public class UserController {
 
     // 校验验证码
     private void verifyCaptcha(String captchaKey, String captchaValue) {
-        String key = CAPTCHA_KEY + captchaKey;
-        if (Boolean.FALSE.equals(redisTemplate.hasKey(key))) {
+        String result = redisUtils.getCaptcha(captchaKey);
+        if (StringTools.isEmpty(result)) {
             throw new AppException("验证码已过期");
         }
-        if (!captchaValue.equals(redisTemplate.opsForValue().get(key))) {
+        if (!captchaValue.equals(result)) {
             throw new AppException("验证码错误");
         }
     }

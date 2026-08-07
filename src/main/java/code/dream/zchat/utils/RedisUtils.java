@@ -20,6 +20,24 @@ public class RedisUtils {
     private final StringRedisTemplate redisTemplate;
 
     /**
+     * 将验证码存入redis
+     * @param captchaKey 验证码key
+     * @param result 验证码结果
+     */
+    public void setCaptcha(String captchaKey, String result) {
+        redisTemplate.opsForValue().set(CAPTCHA_KEY + captchaKey, result, CAPTCHA_EXPIRE_TIME, TimeUnit.SECONDS);
+    }
+
+    /**
+     * 获取验证码结果
+     * @param captchaKey 验证码key
+     * @return 验证码结果
+     */
+    public String getCaptcha(String captchaKey) {
+        return redisTemplate.opsForValue().get(CAPTCHA_KEY + captchaKey);
+    }
+
+    /**
      * 获取用户信息
      * @param token token
      * @return 用户信息
