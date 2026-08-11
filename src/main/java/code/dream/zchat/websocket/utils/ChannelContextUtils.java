@@ -164,7 +164,7 @@ public class ChannelContextUtils {
                 JSONObject rtcStartTimeData = JSONUtil.parseObj(rtcStartTime);
                 long startTime = rtcStartTimeData.getLong("startTime");
                 rtcStartTimeData.set("duration", System.currentTimeMillis() - startTime);
-                chatMessageMapper.updateMessageData(rtcData.getLong("messageId"), rtcData.toString());
+                chatMessageMapper.updateMessageData(rtcStartTimeData.getLong("messageId"), rtcStartTimeData.toString());
             }
         }
     }

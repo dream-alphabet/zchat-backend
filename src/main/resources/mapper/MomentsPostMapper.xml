@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="code.dream.zchat.mapper.MomentsPostMapper">
+    <select id="getTimeline" resultType="code.dream.zchat.entity.res.moments.MomentsTimelineRes">
+        SELECT mp.id          AS post_id,
+               mp.user_id,
+               mp.content,
+               mp.visible_type,
+               mp.visible_users,
+               mp.create_time,
+               u.nickname
+        FROM moments_post mp
+                 LEFT JOIN user u ON mp.user_id = u.user_id
+        WHERE mp.user_id IN
+        <foreach collection="userIds" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+          AND mp.status = 0
+        ORDER BY mp.create_time DESC
+        LIMIT #{offset}, #{limit}
+    </select>
+</mapper>
