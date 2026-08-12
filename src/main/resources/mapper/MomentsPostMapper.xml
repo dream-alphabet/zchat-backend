@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.MomentsPostMapper">
+    <!-- 可见性条件片段 -->
+    <sql id="visibleCondition">
+        AND mp.status = 0
+        AND (
+                mp.visible_type = 0
+                OR (mp.visible_type = 1 AND mp.user_id = #{currentUserId})
+                OR (mp.visible_type = 2 AND JSON_CONTAINS(mp.visible_users, JSON_QUOTE(#{currentUserId})))
+                OR (mp.visible_type = 3 AND NOT JSON_CONTAINS(mp.visible_users, JSON_QUOTE(#{currentUserId})))
+        )
+    </sql>
+
     <select id="getTimeline" resultType="code.dream.zchat.entity.res.moments.MomentsTimelineRes">
         SELECT mp.id          AS post_id,
                mp.user_id,
@@ -15,8 +26,35 @@
         <foreach collection="userIds" item="id" open="(" separator="," close=")">
             #{id}
         </foreach>
-          AND mp.status = 0
+        <include refid="visibleCondition"/>
         ORDER BY mp.create_time DESC
         LIMIT #{offset}, #{limit}
+    </select>
+
+    <select id="getTimelineCount" resultType="long">
+        SELECT COUNT(*)
+        FROM moments_post mp
+        WHERE mp.user_id IN
+        <foreach collection="userIds" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        <include refid="visibleCondition"/>
+    </select>
+
+    <select id="getUnreadCount" resultType="int">
+        SELECT COUNT(*)
+        FROM moments_post mp
+        WHERE mp.user_id IN
+        <foreach collection="userIds" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+          AND mp.user_id != #{currentUserId}
+          AND mp.status = 0
+          AND mp.create_time &gt; FROM_UNIXTIME(#{lastOffTime} / 1000)
+          AND (
+                mp.visible_type = 0
+                OR (mp.visible_type = 2 AND JSON_CONTAINS(mp.visible_users, JSON_QUOTE(#{currentUserId})))
+                OR (mp.visible_type = 3 AND NOT JSON_CONTAINS(mp.visible_users, JSON_QUOTE(#{currentUserId})))
+              )
     </select>
 </mapper>

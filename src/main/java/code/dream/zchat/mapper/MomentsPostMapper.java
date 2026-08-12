@@ -18,7 +18,19 @@ import java.util.List;
 public interface MomentsPostMapper extends BaseMapper<MomentsPost> {
     List<MomentsTimelineRes> getTimeline(
             @Param("userIds") List<String> userIds,
+            @Param("currentUserId") String currentUserId,
             @Param("offset") int offset,
             @Param("limit") int limit
+    );
+
+    long getTimelineCount(
+            @Param("userIds") List<String> userIds,
+            @Param("currentUserId") String currentUserId
+    );
+
+    int getUnreadCount(
+            @Param("userIds") List<String> userIds,
+            @Param("currentUserId") String currentUserId,
+            @Param("lastOffTime") Long lastOffTime
     );
 }

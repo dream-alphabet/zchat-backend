@@ -1,11 +1,16 @@
 package code.dream.zchat.controller;
 
+import code.dream.zchat.entity.req.moments.AddCommentReq;
 import code.dream.zchat.entity.req.moments.PublishMomentsReq;
 import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.common.Result;
+import code.dream.zchat.entity.res.moments.MomentsCommentRes;
 import code.dream.zchat.entity.res.moments.MomentsPostRes;
 import code.dream.zchat.entity.res.moments.MomentsTimelineRes;
+import code.dream.zchat.service.IMomentsCommentService;
+import code.dream.zchat.service.IMomentsLikeService;
 import code.dream.zchat.service.IMomentsPostService;
+import code.dream.zchat.utils.UserContextUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -27,6 +32,8 @@ import org.springframework.web.bind.annotation.*;
 @Validated
 public class MomentsController {
     private final IMomentsPostService momentsPostService;
+    private final IMomentsLikeService momentsLikeService;
+    private final IMomentsCommentService momentsCommentService;
 
     @PostMapping(value = "/publish", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "发布朋友圈动态")
@@ -40,5 +47,42 @@ public class MomentsController {
             @Parameter(description = "页码", example = "1") @RequestParam(defaultValue = "1") @Min(1) int page,
             @Parameter(description = "每页条数", example = "10") @RequestParam(defaultValue = "10") @Min(1) @Max(50) int pageSize) {
         return Result.success(momentsPostService.getTimeline(page, pageSize));
+    }
+
+    @PostMapping("/{postId}/like")
+    @Operation(summary = "点赞/取消点赞")
+    public Result<String> toggleLike(
+            @Parameter(description = "动态ID") @PathVariable("postId") Integer postId) {
+        String userId = UserContextUtils.getUser().getUserId();
+        momentsLikeService.toggleLike(postId, userId);
+        return Result.success("操作成功");
+    }
+
+    @GetMapping("/{postId}/like/status")
+    @Operation(summary = "查询点赞状态")
+    public Result<Boolean> getLikeStatus(
+            @Parameter(description = "动态ID") @PathVariable("postId") Integer postId) {
+        String userId = UserContextUtils.getUser().getUserId();
+        boolean liked = momentsLikeService.hasLiked(postId, userId);
+        return Result.success(liked);
+    }
+
+    @PostMapping("/{postId}/comment")
+    @Operation(summary = "添加评论")
+    public Result<MomentsCommentRes> addComment(
+            @Parameter(description = "动态ID") @PathVariable("postId") Integer postId,
+            @RequestBody @Valid AddCommentReq req) {
+        String userId = UserContextUtils.getUser().getUserId();
+        MomentsCommentRes comment = momentsCommentService.addComment(postId, userId, req);
+        return Result.success(comment);
+    }
+
+    @GetMapping("/comment/{commentId}/delete")
+    @Operation(summary = "删除评论（仅动态发布者可操作）")
+    public Result<String> deleteComment(
+            @Parameter(description = "评论ID") @PathVariable("commentId") Integer commentId) {
+        String userId = UserContextUtils.getUser().getUserId();
+        momentsCommentService.deleteComment(commentId, userId);
+        return Result.success("删除成功");
     }
 }

@@ -1,23 +1,28 @@
 package code.dream.zchat.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
-import cn.hutool.json.JSONUtil;
 import code.dream.zchat.config.AppConfig;
 import code.dream.zchat.entity.enums.FileTypeEnum;
 import code.dream.zchat.entity.po.ChatFile;
+import code.dream.zchat.entity.po.MomentsComment;
+import code.dream.zchat.entity.po.MomentsLike;
 import code.dream.zchat.entity.po.MomentsMedia;
 import code.dream.zchat.entity.po.MomentsPost;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.req.moments.PublishMomentsReq;
 import code.dream.zchat.entity.res.common.PageRes;
+import code.dream.zchat.entity.res.moments.MomentsCommentRes;
 import code.dream.zchat.entity.res.moments.MomentsPostRes;
 import code.dream.zchat.entity.res.moments.MomentsTimelineRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.ChatFileMapper;
+import code.dream.zchat.mapper.MomentsCommentMapper;
+import code.dream.zchat.mapper.MomentsLikeMapper;
 import code.dream.zchat.mapper.MomentsMediaMapper;
 import code.dream.zchat.mapper.MomentsPostMapper;
 import code.dream.zchat.mapper.UserContactMapper;
+import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.service.IMomentsPostService;
 import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.StringTools;
@@ -31,6 +36,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import static code.dream.zchat.constants.Constants.MOMENTS_FOLDER;
@@ -48,6 +54,9 @@ import static code.dream.zchat.constants.Constants.MOMENTS_FOLDER;
 public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, MomentsPost> implements IMomentsPostService {
     private final ChatFileMapper chatFileMapper;
     private final MomentsMediaMapper momentsMediaMapper;
+    private final MomentsLikeMapper momentsLikeMapper;
+    private final MomentsCommentMapper momentsCommentMapper;
+    private final UserMapper userMapper;
     private final UserContactMapper userContactMapper;
     private final AppConfig appConfig;
 
@@ -150,74 +159,126 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
                 .collect(Collectors.toList());
         userIds.add(currentUserId); // 包含自己
 
-        // 多查一些补偿可见性过滤
-        int queryLimit = pageSize * 2;
+        // SQL层已做可见性过滤，直接用标准分页
         int offset = (page - 1) * pageSize;
-        List<MomentsTimelineRes> rawList = baseMapper.getTimeline(userIds, offset, queryLimit);
+        List<MomentsTimelineRes> postList = baseMapper.getTimeline(userIds, currentUserId, offset, pageSize);
 
-        // 可见性过滤
-        List<MomentsTimelineRes> filteredList = new ArrayList<>();
-        for (MomentsTimelineRes post : rawList) {
-            if (isVisible(post, currentUserId)) {
-                // 加载该动态的媒体列表
-                List<MomentsMedia> mediaList = momentsMediaMapper.selectList(
-                        new LambdaQueryWrapper<MomentsMedia>()
-                                .eq(MomentsMedia::getPostId, post.getPostId())
-                                .orderByAsc(MomentsMedia::getSortOrder)
-                );
-                List<MomentsTimelineRes.MomentsMediaRes> mediaResList = new ArrayList<>();
-                for (MomentsMedia media : mediaList) {
-                    MomentsTimelineRes.MomentsMediaRes m = new MomentsTimelineRes.MomentsMediaRes();
-                    m.setMediaType(media.getMediaType());
-                    m.setFileId(media.getFileId());
-                    m.setFileName(media.getFileName());
-                    m.setSortOrder(media.getSortOrder());
-                    mediaResList.add(m);
-                }
-                post.setMediaList(mediaResList);
-                filteredList.add(post);
-            }
-        }
-
-        // 分页截取
-        int total = filteredList.size();
-        int start = 0;
-        int end = Math.min(pageSize, total);
-        List<MomentsTimelineRes> pageList = filteredList.subList(start, end);
+        // 查询总数（同样条件）
+        long total = baseMapper.getTimelineCount(userIds, currentUserId);
         long pages = (total + pageSize - 1) / pageSize;
 
+        // 为每条动态加载媒体、点赞、评论
+        for (MomentsTimelineRes post : postList) {
+            Integer postId = post.getPostId();
+
+            // 加载媒体列表
+            List<MomentsMedia> mediaList = momentsMediaMapper.selectList(
+                    new LambdaQueryWrapper<MomentsMedia>()
+                            .eq(MomentsMedia::getPostId, postId)
+                            .orderByAsc(MomentsMedia::getSortOrder)
+            );
+            List<MomentsTimelineRes.MomentsMediaRes> mediaResList = new ArrayList<>();
+            for (MomentsMedia media : mediaList) {
+                MomentsTimelineRes.MomentsMediaRes m = new MomentsTimelineRes.MomentsMediaRes();
+                m.setMediaType(media.getMediaType());
+                m.setFileId(media.getFileId());
+                m.setFileName(media.getFileName());
+                m.setSortOrder(media.getSortOrder());
+                mediaResList.add(m);
+            }
+            post.setMediaList(mediaResList);
+
+            // 加载点赞列表
+            List<MomentsLike> likes = momentsLikeMapper.selectList(
+                    new LambdaQueryWrapper<MomentsLike>()
+                            .eq(MomentsLike::getPostId, postId)
+            );
+            List<String> likeUserIds = likes.stream()
+                    .map(MomentsLike::getUserId)
+                    .collect(Collectors.toList());
+            Map<String, String> userNicknameMap = getUserNicknameMap(likeUserIds);
+            List<MomentsTimelineRes.MomentsLikeRes> likeResList = new ArrayList<>();
+            boolean likedByCurrentUser = false;
+            for (MomentsLike like : likes) {
+                MomentsTimelineRes.MomentsLikeRes likeRes = new MomentsTimelineRes.MomentsLikeRes();
+                likeRes.setUserId(like.getUserId());
+                likeRes.setNickname(userNicknameMap.getOrDefault(like.getUserId(), "未知用户"));
+                likeResList.add(likeRes);
+                if (like.getUserId().equals(currentUserId)) {
+                    likedByCurrentUser = true;
+                }
+            }
+            post.setLikeList(likeResList);
+            post.setLiked(likedByCurrentUser);
+
+            // 加载评论列表
+            List<MomentsComment> comments = momentsCommentMapper.selectList(
+                    new LambdaQueryWrapper<MomentsComment>()
+                            .eq(MomentsComment::getPostId, postId)
+                            .eq(MomentsComment::getStatus, 0)
+                            .orderByAsc(MomentsComment::getCreateTime)
+            );
+            List<MomentsCommentRes> commentResList = buildCommentList(comments);
+            post.setCommentList(commentResList);
+        }
+
         PageRes<MomentsTimelineRes> res = new PageRes<>();
-        res.setList(pageList);
-        res.setTotal(total);
-        res.setPages(pages);
+        res.setList(postList);
+        res.setTotal((int) total);
+        res.setPages((int) pages);
         return res;
     }
 
     /**
-     * 判断当前用户是否可以看到该动态
+     * 批量获取用户昵称Map
      */
-    private boolean isVisible(MomentsTimelineRes post, String currentUserId) {
-        // 自己的动态，可见类型不影响
-        if (currentUserId.equals(post.getUserId())) {
-            return true;
+    private Map<String, String> getUserNicknameMap(List<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
         }
-        Integer visibleType = post.getVisibleType();
-        // 公开 → 所有人可见
-        if (visibleType == 0) {
-            return true;
+        List<User> users = userMapper.selectBatchIds(userIds);
+        return users.stream()
+                .collect(Collectors.toMap(User::getUserId, User::getNickname, (a, b) -> a));
+    }
+
+    /**
+     * 构建评论列表（扁平化，包含子评论）
+     */
+    private List<MomentsCommentRes> buildCommentList(List<MomentsComment> comments) {
+        if (comments == null || comments.isEmpty()) {
+            return List.of();
         }
-        // 私密 → 仅自己可见
-        if (visibleType == 1) {
-            return false;
+        // 收集所有需要查询的用户ID
+        List<String> userIds = comments.stream()
+                .map(MomentsComment::getUserId)
+                .distinct()
+                .collect(Collectors.toList());
+        List<String> replyToUserIds = comments.stream()
+                .map(MomentsComment::getReplyToUserId)
+                .filter(id -> id != null && !id.isEmpty())
+                .distinct()
+                .toList();
+        userIds.addAll(replyToUserIds);
+        Map<String, String> nicknameMap = getUserNicknameMap(userIds);
+
+        List<MomentsCommentRes> result = new ArrayList<>();
+        for (MomentsComment comment : comments) {
+            MomentsCommentRes res = new MomentsCommentRes();
+            res.setId(comment.getId());
+            res.setPostId(comment.getPostId());
+            res.setUserId(comment.getUserId());
+            res.setNickname(nicknameMap.getOrDefault(comment.getUserId(), "未知用户"));
+            res.setParentId(comment.getParentId());
+            res.setReplyToUserId(comment.getReplyToUserId());
+            res.setReplyToNickname(
+                    comment.getReplyToUserId() != null
+                            ? nicknameMap.getOrDefault(comment.getReplyToUserId(), "未知用户")
+                            : null
+            );
+            res.setContent(comment.getContent());
+            res.setCreateTime(comment.getCreateTime());
+            result.add(res);
         }
-        // visible_type=2(部分可见) 或 3(不给谁看)
-        String visibleUsers = post.getVisibleUsers();
-        if (visibleUsers == null || visibleUsers.isBlank()) {
-            return visibleType != 2; // 部分可见但没指定 → 不可见；不给谁看但没指定 → 可见
-        }
-        List<String> userIdList = JSONUtil.toList(visibleUsers, String.class);
-        boolean inList = userIdList.contains(currentUserId);
-        // 部分可见：在列表中才可见；不给谁看：不在列表中才可见
-        return (visibleType == 2) == inList;
+        return result;
     }
 }

@@ -53,6 +53,7 @@ public class ChannelContextUtils {
     private final ChatSessionUserMapper chatSessionUserMapper;
     private final ChatMessageMapper chatMessageMapper;
     private final UserContactApplyMapper userContactApplyMapper;
+    private final MomentsPostMapper momentsPostMapper;
 
     /**
      * 将用户连接加入上下文
@@ -91,7 +92,13 @@ public class ChannelContextUtils {
         // 获取未读联系人申请数量
         Integer applyUnreadCount = userContactApplyMapper.getUnreadCount(userId, lastOffTime);
         unreadCountList.add(new UnreadCountDO(UnreadTypeEnum.CONTACT_APPLY.getType(), applyUnreadCount));
-        // TODO 获取朋友圈消息未读数量
+        // 获取未读朋友圈动态数量（好友列表）
+        List<String> friendIds = userContactMapper.getUserContactList(userId, UserContactTypeEnum.USER.getType())
+                .stream()
+                .map(UserContactRes::getContactId)
+                .toList();
+        int momentsUnreadCount = momentsPostMapper.getUnreadCount(friendIds, userId, lastOffTime);
+        unreadCountList.add(new UnreadCountDO(UnreadTypeEnum.SHARE.getType(), momentsUnreadCount));
         // 封装消息，发送到客户端更新消息未读数量
         ServerMsg msg = new ServerMsg(ServerMsgTypeEnum.UNREAD_COUNT.getType(), unreadCountList);
         sendToClient(msg, UserContactTypeEnum.USER.getType(), userId);

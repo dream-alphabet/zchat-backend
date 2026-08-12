@@ -7,7 +7,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 朋友圈时间线响应（含用户信息 + 媒体）
+ * 朋友圈时间线响应（含用户信息 + 媒体 + 点赞 + 评论）
  */
 @Data
 @Schema(description = "朋友圈时间线响应")
@@ -33,8 +33,17 @@ public class MomentsTimelineRes {
     @Schema(description = "发布时间")
     private LocalDateTime createTime;
 
+    @Schema(description = "当前用户是否已点赞")
+    private Boolean liked;
+
     @Schema(description = "媒体列表")
     private List<MomentsMediaRes> mediaList;
+
+    @Schema(description = "点赞用户列表")
+    private List<MomentsLikeRes> likeList;
+
+    @Schema(description = "评论列表")
+    private List<MomentsCommentRes> commentList;
 
     @Data
     @Schema(description = "媒体资源")
@@ -47,5 +56,14 @@ public class MomentsTimelineRes {
         private String fileName;
         @Schema(description = "排序序号")
         private Integer sortOrder;
+    }
+
+    @Data
+    @Schema(description = "点赞信息")
+    public static class MomentsLikeRes {
+        @Schema(description = "用户ID")
+        private String userId;
+        @Schema(description = "用户昵称")
+        private String nickname;
     }
 }
