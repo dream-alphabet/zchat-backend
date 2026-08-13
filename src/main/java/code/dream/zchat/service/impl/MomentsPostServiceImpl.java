@@ -3,6 +3,7 @@ package code.dream.zchat.service.impl;
 import cn.hutool.core.bean.BeanUtil;
 import code.dream.zchat.config.AppConfig;
 import code.dream.zchat.entity.enums.FileTypeEnum;
+import code.dream.zchat.entity.enums.UserContactStatusEnum;
 import code.dream.zchat.entity.po.ChatFile;
 import code.dream.zchat.entity.po.MomentsComment;
 import code.dream.zchat.entity.po.MomentsLike;
@@ -11,6 +12,7 @@ import code.dream.zchat.entity.po.MomentsPost;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.req.moments.PublishMomentsReq;
+import code.dream.zchat.entity.req.moments.UpdateBackgroundReq;
 import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.moments.MomentsCommentRes;
 import code.dream.zchat.entity.res.moments.MomentsPostRes;
@@ -39,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static code.dream.zchat.constants.Constants.MOMENTS_BACKGROUND_FOLDER;
 import static code.dream.zchat.constants.Constants.MOMENTS_FOLDER;
 
 /**
@@ -169,57 +172,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
 
         // 为每条动态加载媒体、点赞、评论
         for (MomentsTimelineRes post : postList) {
-            Integer postId = post.getPostId();
-
-            // 加载媒体列表
-            List<MomentsMedia> mediaList = momentsMediaMapper.selectList(
-                    new LambdaQueryWrapper<MomentsMedia>()
-                            .eq(MomentsMedia::getPostId, postId)
-                            .orderByAsc(MomentsMedia::getSortOrder)
-            );
-            List<MomentsTimelineRes.MomentsMediaRes> mediaResList = new ArrayList<>();
-            for (MomentsMedia media : mediaList) {
-                MomentsTimelineRes.MomentsMediaRes m = new MomentsTimelineRes.MomentsMediaRes();
-                m.setMediaType(media.getMediaType());
-                m.setFileId(media.getFileId());
-                m.setFileName(media.getFileName());
-                m.setSortOrder(media.getSortOrder());
-                mediaResList.add(m);
-            }
-            post.setMediaList(mediaResList);
-
-            // 加载点赞列表
-            List<MomentsLike> likes = momentsLikeMapper.selectList(
-                    new LambdaQueryWrapper<MomentsLike>()
-                            .eq(MomentsLike::getPostId, postId)
-            );
-            List<String> likeUserIds = likes.stream()
-                    .map(MomentsLike::getUserId)
-                    .collect(Collectors.toList());
-            Map<String, String> userNicknameMap = getUserNicknameMap(likeUserIds);
-            List<MomentsTimelineRes.MomentsLikeRes> likeResList = new ArrayList<>();
-            boolean likedByCurrentUser = false;
-            for (MomentsLike like : likes) {
-                MomentsTimelineRes.MomentsLikeRes likeRes = new MomentsTimelineRes.MomentsLikeRes();
-                likeRes.setUserId(like.getUserId());
-                likeRes.setNickname(userNicknameMap.getOrDefault(like.getUserId(), "未知用户"));
-                likeResList.add(likeRes);
-                if (like.getUserId().equals(currentUserId)) {
-                    likedByCurrentUser = true;
-                }
-            }
-            post.setLikeList(likeResList);
-            post.setLiked(likedByCurrentUser);
-
-            // 加载评论列表
-            List<MomentsComment> comments = momentsCommentMapper.selectList(
-                    new LambdaQueryWrapper<MomentsComment>()
-                            .eq(MomentsComment::getPostId, postId)
-                            .eq(MomentsComment::getStatus, 0)
-                            .orderByAsc(MomentsComment::getCreateTime)
-            );
-            List<MomentsCommentRes> commentResList = buildCommentList(comments);
-            post.setCommentList(commentResList);
+            fillPostDetails(post, currentUserId);
         }
 
         PageRes<MomentsTimelineRes> res = new PageRes<>();
@@ -227,6 +180,105 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         res.setTotal((int) total);
         res.setPages((int) pages);
         return res;
+    }
+
+    @Override
+    public PageRes<MomentsTimelineRes> getUserTimeline(String targetUserId, int page, int pageSize) {
+        User currUser = UserContextUtils.getUser();
+        String currentUserId = currUser.getUserId();
+
+        // 查看自己的朋友圈，或查看好友的朋友圈（微信逻辑：仅好友可见）
+        if (!currentUserId.equals(targetUserId)) {
+            UserContact contact = userContactMapper.findByUserIdAndContactId(currentUserId, targetUserId);
+            if (contact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(contact.getStatus())) {
+                // 不是好友，返回空列表
+                PageRes<MomentsTimelineRes> res = new PageRes<>();
+                res.setList(List.of());
+                res.setTotal(0);
+                res.setPages(0);
+                return res;
+            }
+        }
+
+        int offset = (page - 1) * pageSize;
+        List<MomentsTimelineRes> postList = baseMapper.getUserTimeline(targetUserId, currentUserId, offset, pageSize);
+        long total = baseMapper.getUserTimelineCount(targetUserId, currentUserId);
+        long pages = (total + pageSize - 1) / pageSize;
+
+        for (MomentsTimelineRes post : postList) {
+            fillPostDetails(post, currentUserId);
+        }
+
+        PageRes<MomentsTimelineRes> res = new PageRes<>();
+        res.setList(postList);
+        res.setTotal((int) total);
+        res.setPages((int) pages);
+        return res;
+    }
+
+    @Override
+    public void updateBackground(UpdateBackgroundReq req) {
+        User currUser = UserContextUtils.getUser();
+        String userId = currUser.getUserId();
+        // 保存背景图片（转jpg，按userId命名）
+        FileTools.saveAvatar(req.getBackground(), userId, appConfig.getFileFolder() + "/" + MOMENTS_BACKGROUND_FOLDER);
+    }
+
+    /**
+     * 填充动态详情：媒体、点赞、评论
+     */
+    private void fillPostDetails(MomentsTimelineRes post, String currentUserId) {
+        Integer postId = post.getPostId();
+
+        // 加载媒体列表
+        List<MomentsMedia> mediaList = momentsMediaMapper.selectList(
+                new LambdaQueryWrapper<MomentsMedia>()
+                        .eq(MomentsMedia::getPostId, postId)
+                        .orderByAsc(MomentsMedia::getSortOrder)
+        );
+        List<MomentsTimelineRes.MomentsMediaRes> mediaResList = new ArrayList<>();
+        for (MomentsMedia media : mediaList) {
+            MomentsTimelineRes.MomentsMediaRes m = new MomentsTimelineRes.MomentsMediaRes();
+            m.setMediaType(media.getMediaType());
+            m.setFileId(media.getFileId());
+            m.setFileName(media.getFileName());
+            m.setSortOrder(media.getSortOrder());
+            mediaResList.add(m);
+        }
+        post.setMediaList(mediaResList);
+
+        // 加载点赞列表
+        List<MomentsLike> likes = momentsLikeMapper.selectList(
+                new LambdaQueryWrapper<MomentsLike>()
+                        .eq(MomentsLike::getPostId, postId)
+        );
+        List<String> likeUserIds = likes.stream()
+                .map(MomentsLike::getUserId)
+                .collect(Collectors.toList());
+        Map<String, String> userNicknameMap = getUserNicknameMap(likeUserIds);
+        List<MomentsTimelineRes.MomentsLikeRes> likeResList = new ArrayList<>();
+        boolean likedByCurrentUser = false;
+        for (MomentsLike like : likes) {
+            MomentsTimelineRes.MomentsLikeRes likeRes = new MomentsTimelineRes.MomentsLikeRes();
+            likeRes.setUserId(like.getUserId());
+            likeRes.setNickname(userNicknameMap.getOrDefault(like.getUserId(), "未知用户"));
+            likeResList.add(likeRes);
+            if (like.getUserId().equals(currentUserId)) {
+                likedByCurrentUser = true;
+            }
+        }
+        post.setLikeList(likeResList);
+        post.setLiked(likedByCurrentUser);
+
+        // 加载评论列表
+        List<MomentsComment> comments = momentsCommentMapper.selectList(
+                new LambdaQueryWrapper<MomentsComment>()
+                        .eq(MomentsComment::getPostId, postId)
+                        .eq(MomentsComment::getStatus, 0)
+                        .orderByAsc(MomentsComment::getCreateTime)
+        );
+        List<MomentsCommentRes> commentResList = buildCommentList(comments);
+        post.setCommentList(commentResList);
     }
 
     /**

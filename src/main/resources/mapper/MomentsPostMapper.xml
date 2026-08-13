@@ -57,4 +57,27 @@
                 OR (mp.visible_type = 3 AND NOT JSON_CONTAINS(mp.visible_users, JSON_QUOTE(#{currentUserId})))
               )
     </select>
+
+    <select id="getUserTimeline" resultType="code.dream.zchat.entity.res.moments.MomentsTimelineRes">
+        SELECT mp.id          AS post_id,
+               mp.user_id,
+               mp.content,
+               mp.visible_type,
+               mp.visible_users,
+               mp.create_time,
+               u.nickname
+        FROM moments_post mp
+                 LEFT JOIN user u ON mp.user_id = u.user_id
+        WHERE mp.user_id = #{targetUserId}
+        <include refid="visibleCondition"/>
+        ORDER BY mp.create_time DESC
+        LIMIT #{offset}, #{limit}
+    </select>
+
+    <select id="getUserTimelineCount" resultType="long">
+        SELECT COUNT(*)
+        FROM moments_post mp
+        WHERE mp.user_id = #{targetUserId}
+        <include refid="visibleCondition"/>
+    </select>
 </mapper>

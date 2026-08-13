@@ -33,4 +33,16 @@ public interface MomentsPostMapper extends BaseMapper<MomentsPost> {
             @Param("currentUserId") String currentUserId,
             @Param("lastOffTime") Long lastOffTime
     );
+
+    List<MomentsTimelineRes> getUserTimeline(
+            @Param("targetUserId") String targetUserId,
+            @Param("currentUserId") String currentUserId,
+            @Param("offset") int offset,
+            @Param("limit") int limit
+    );
+
+    long getUserTimelineCount(
+            @Param("targetUserId") String targetUserId,
+            @Param("currentUserId") String currentUserId
+    );
 }

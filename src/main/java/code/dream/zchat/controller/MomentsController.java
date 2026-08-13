@@ -2,6 +2,7 @@ package code.dream.zchat.controller;
 
 import code.dream.zchat.entity.req.moments.AddCommentReq;
 import code.dream.zchat.entity.req.moments.PublishMomentsReq;
+import code.dream.zchat.entity.req.moments.UpdateBackgroundReq;
 import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.moments.MomentsCommentRes;
@@ -41,12 +42,28 @@ public class MomentsController {
         return Result.success(momentsPostService.publish(req));
     }
 
+    @PostMapping(value = "/updateBackground", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "更新朋友圈背景")
+    public Result<String> updateBackground(@Valid UpdateBackgroundReq req) {
+        momentsPostService.updateBackground(req);
+        return Result.success("success");
+    }
+
     @GetMapping("/timeline")
     @Operation(summary = "获取朋友圈时间线")
     public Result<PageRes<MomentsTimelineRes>> getTimeline(
             @Parameter(description = "页码", example = "1") @RequestParam(defaultValue = "1") @Min(1) int page,
             @Parameter(description = "每页条数", example = "10") @RequestParam(defaultValue = "10") @Min(1) @Max(50) int pageSize) {
         return Result.success(momentsPostService.getTimeline(page, pageSize));
+    }
+
+    @GetMapping("/user/{userId}")
+    @Operation(summary = "获取指定用户的动态列表")
+    public Result<PageRes<MomentsTimelineRes>> getUserTimeline(
+            @Parameter(description = "目标用户ID") @PathVariable("userId") String userId,
+            @Parameter(description = "页码", example = "1") @RequestParam(defaultValue = "1") @Min(1) int page,
+            @Parameter(description = "每页条数", example = "10") @RequestParam(defaultValue = "10") @Min(1) @Max(50) int pageSize) {
+        return Result.success(momentsPostService.getUserTimeline(userId, page, pageSize));
     }
 
     @PostMapping("/{postId}/like")
