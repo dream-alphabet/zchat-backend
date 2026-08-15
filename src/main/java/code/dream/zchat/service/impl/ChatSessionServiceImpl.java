@@ -175,6 +175,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         chatMessage.setStatus(MessageStatusEnum.SENT.getStatus());
         User sender = userMapper.selectById(senderUserId);
+        // 是否为挂断信令（用于挂断后将通话状态推送给挂断方自己）
+        boolean isCallEndSignal = false;
         // 如果是webrtc信令消息，不需要插入到数据库
         if (messageTypeEnum != MessageTypeEnum.RTC_SIGNAL) {
             chatMessageMapper.insert(chatMessage);
@@ -202,16 +204,34 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             JSONObject rtcSignal = JSONUtil.parseObj(messageContent);
             Object signalType = rtcSignal.get("type");
             JSONObject signalData = rtcSignal.getJSONObject("data");
-            // 如果是挂断，释放双方的锁, 记录通话持续时间
+            isCallEndSignal = RTCSignalEnum.CALL_END.getType().equals(signalType);
+            // 如果是挂断，释放双方的锁, 记录通话状态和持续时间
             if (RTCSignalEnum.CALL_END.getType().equals(signalType)) {
                 redisUtils.rtcUnlock(senderUserId);
                 redisUtils.rtcUnlock(contactId);
                 String rtcDataStr = redisUtils.removeRtcStartTime(sessionId);
+                // 通话消息id（前端信令中携带，未接通时兜底为null）
+                Long messageId = signalData == null ? null : signalData.getLong("messageId");
+                JSONObject callData = new JSONObject();
                 if (!StringTools.isEmpty(rtcDataStr)) {
+                    // 接通后挂断：正常挂断或异常挂断
                     JSONObject rtcData = JSONUtil.parseObj(rtcDataStr);
+                    if (messageId == null) {
+                        messageId = rtcData.getLong("messageId");
+                    }
                     long startTime = rtcData.getLong("startTime");
-                    rtcData.set("duration", System.currentTimeMillis() - startTime);
-                    chatMessageMapper.updateMessageData(rtcData.getLong("messageId"), rtcData.toString());
+                    callData.set("startTime", startTime);
+                    callData.set("duration", System.currentTimeMillis() - startTime);
+                    boolean abnormal = signalData != null && Boolean.TRUE.equals(signalData.getBool("abnormal"));
+                    callData.set("status", abnormal ? CallStatusEnum.ABNORMAL.getStatus() : CallStatusEnum.NORMAL.getStatus());
+                } else {
+                    // 未接通挂断（拒绝接听/取消呼叫）
+                    callData.set("status", CallStatusEnum.REJECT.getStatus());
+                }
+                if (messageId != null) {
+                    chatMessageMapper.updateMessageData(messageId, callData.toString());
+                    // 更新推送消息的data，让聊天页实时刷新通话状态
+                    chatMessage.setData(callData.toString());
                 }
             } else if (RTCSignalEnum.ESTABLISHED.getType().equals(signalType)) {
                 // 连接建立成功，记录开始时间
@@ -230,6 +250,10 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             if (!StringTools.isEmpty(contact.getRemark())) {
                 res.setSendUserNickname(contact.getRemark());
             }
+        }
+        // 挂断信令额外推送给挂断方自己，用于实时更新挂断方聊天页的通话状态
+        if (isCallEndSignal && !StringTools.isEmpty(res.getData())) {
+            channelContextUtils.sendChatMessageToUser(res, senderUserId);
         }
         channelContextUtils.sendChatMessage(res);
         return res;

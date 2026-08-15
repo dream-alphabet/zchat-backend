@@ -2,6 +2,7 @@ package code.dream.zchat.websocket.utils;
 
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import code.dream.zchat.entity.enums.CallStatusEnum;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
@@ -166,11 +167,13 @@ public class ChannelContextUtils {
             String contactId = rtcData.getStr("contactId");
             redisUtils.rtcUnlock(contactId);
             String rtcStartTime = redisUtils.removeRtcStartTime(sessionId);
-            // 统计结束时间
+            // 统计结束时间和通话状态
             if (!StringTools.isEmpty(rtcStartTime)) {
                 JSONObject rtcStartTimeData = JSONUtil.parseObj(rtcStartTime);
                 long startTime = rtcStartTimeData.getLong("startTime");
                 rtcStartTimeData.set("duration", System.currentTimeMillis() - startTime);
+                // 连接异常断开，记为异常挂断
+                rtcStartTimeData.set("status", CallStatusEnum.ABNORMAL.getStatus());
                 chatMessageMapper.updateMessageData(rtcStartTimeData.getLong("messageId"), rtcStartTimeData.toString());
             }
         }
@@ -185,6 +188,16 @@ public class ChannelContextUtils {
         Integer contactType = chatMessage.getContactType();
         String contactId = chatMessage.getContactId();
         sendToClient(new ServerMsg(ServerMsgTypeEnum.CHAT.getType(), chatMessage), contactType, contactId);
+    }
+
+    /**
+     * 发送聊天消息给指定用户（用于将消息推送给发送方自己）
+     *
+     * @param chatMessage 消息数据
+     * @param userId      用户id
+     */
+    public void sendChatMessageToUser(ChatMessageRes chatMessage, String userId) {
+        sendToClient(new ServerMsg(ServerMsgTypeEnum.CHAT.getType(), chatMessage), UserContactTypeEnum.USER.getType(), userId);
     }
 
     /**
