@@ -44,6 +44,34 @@
         AND send_time > #{lastOffTime}
         GROUP BY session_id
     </select>
+    <select id="searchMsgList" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
+        SELECT cm.*,
+        ifnull(
+        case
+        when cm.contact_type = 0 then uc2.remark
+        when cm.contact_type = 1 then uc1.group_nickname
+        end
+        , u.nickname
+        ) AS send_user_nickname
+        FROM chat_message cm
+        LEFT JOIN user u ON u.user_id = cm.send_user_id
+        left join user_contact uc1
+        on uc1.user_id = cm.send_user_id and uc1.contact_id = cm.contact_id and uc1.status = 1 and
+        uc1.contact_type = 1
+        left join user_contact uc2
+        on uc2.user_id = cm.contact_id and uc2.contact_id = cm.send_user_id and uc2.status = 1 and
+        uc2.contact_type = 0
+        WHERE cm.session_id = #{sessionId}
+        AND cm.status = #{status}
+        AND (
+            (cm.message_type = 0 AND MATCH(cm.message_content) AGAINST(#{keyword} IN NATURAL LANGUAGE MODE))
+            OR (cm.message_type = 1 AND cm.file_type = 2 AND MATCH(cm.file_name) AGAINST(#{keyword} IN NATURAL LANGUAGE MODE))
+        )
+        order by cm.message_id desc
+    </select>
+    <select id="countMsgAbove" resultType="java.lang.Integer">
+        SELECT COUNT(*) FROM chat_message WHERE session_id = #{sessionId} AND message_id &gt; #{messageId}
+    </select>
     <select id="selectChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes"
             parameterType="java.lang.Long">
         SELECT cm.*,

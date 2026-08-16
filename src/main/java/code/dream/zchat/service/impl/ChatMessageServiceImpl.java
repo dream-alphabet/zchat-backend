@@ -8,6 +8,7 @@ import code.dream.zchat.entity.enums.UserContactStatusEnum;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.chat.GetMsgListReq;
+import code.dream.zchat.entity.req.chat.SearchMsgReq;
 import code.dream.zchat.entity.req.chat.ShareMsgReq;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.common.PageRes;
@@ -53,8 +54,45 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
     public PageRes<ChatMessageRes> getMsgList(GetMsgListReq getMsgListReq) {
         // 当前用户id
         String currUserId = UserContextUtils.getUser().getUserId();
-        // 联系人id
-        String contactId = getMsgListReq.getContactId();
+        // 会话id
+        String sessionId = getSessionId(currUserId, getMsgListReq.getContactId());
+        IPage<ChatMessageRes> page = new Page<>(getMsgListReq.getPage(), getMsgListReq.getPageSize());
+        return PageRes.fromPage(chatMessageMapper.selectChatMessages(page, sessionId, getMsgListReq.getMaxMessageId(), currUserId));
+    }
+
+    @Override
+    public PageRes<ChatMessageRes> searchMsgList(SearchMsgReq searchMsgReq) {
+        // 当前用户id
+        String currUserId = UserContextUtils.getUser().getUserId();
+        // 会话id
+        String sessionId = getSessionId(currUserId, searchMsgReq.getContactId());
+        IPage<ChatMessageRes> page = new Page<>(searchMsgReq.getPage(), searchMsgReq.getPageSize());
+        // 只搜索已发送的消息（排除已撤回）
+        return PageRes.fromPage(chatMessageMapper.searchMsgList(page, sessionId, searchMsgReq.getKeyword(), MessageStatusEnum.SENT.getStatus()));
+    }
+
+    @Override
+    public Integer getMsgPageNum(Long messageId, Integer pageSize) {
+        // 当前用户id
+        String currUserId = UserContextUtils.getUser().getUserId();
+        ChatMessage message = chatMessageMapper.selectById(messageId);
+        if (message == null) {
+            throw new AppException("消息不存在");
+        }
+        // 校验消息是否在当前用户的会话中
+        LambdaQueryWrapper<ChatSessionUser> queryWrapper = new LambdaQueryWrapper<>();
+        queryWrapper.eq(ChatSessionUser::getUserId, currUserId);
+        queryWrapper.eq(ChatSessionUser::getSessionId, message.getSessionId());
+        if (chatSessionUserMapper.selectOne(queryWrapper) == null) {
+            throw new AppException("消息不存在");
+        }
+        // 比目标消息更新的消息数量，目标消息所在页（倒序分页）= (count + pageSize) / pageSize
+        int count = chatMessageMapper.countMsgAbove(message.getSessionId(), messageId);
+        return (count + pageSize) / pageSize;
+    }
+
+    // 校验联系人和会话，返回会话id
+    private String getSessionId(String currUserId, String contactId) {
         // 参数校验
         UserContactTypeEnum typeEnum = UserContactTypeEnum.getByPrefix(contactId);
         if (typeEnum == null) {
@@ -71,10 +109,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (chatSessionUser == null) {
             throw new AppException("会话不存在");
         }
-        // 会话id
-        String sessionId = chatSessionUser.getSessionId();
-        IPage<ChatMessageRes> page = new Page<>(getMsgListReq.getPage(), getMsgListReq.getPageSize());
-        return PageRes.fromPage(chatMessageMapper.selectChatMessages(page, sessionId, getMsgListReq.getMaxMessageId(), currUserId));
+        return chatSessionUser.getSessionId();
     }
 
     @Override

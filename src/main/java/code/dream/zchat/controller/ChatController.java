@@ -1,6 +1,7 @@
 package code.dream.zchat.controller;
 
 import code.dream.zchat.entity.req.chat.GetMsgListReq;
+import code.dream.zchat.entity.req.chat.SearchMsgReq;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
 import code.dream.zchat.entity.req.chat.ShareMsgReq;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
@@ -60,6 +61,19 @@ public class ChatController {
     public Result<String> recall(@Schema(description = "消息id") @PathVariable("messageId") Long messageId) {
         chatMessageService.recall(messageId);
         return Result.success("success");
+    }
+
+    @GetMapping("/message/search")
+    @Operation(summary = "搜索聊天记录")
+    public Result<PageRes<ChatMessageRes>> search(@Valid SearchMsgReq searchMsgReq) {
+        return Result.success(chatMessageService.searchMsgList(searchMsgReq));
+    }
+
+    @GetMapping("/message/pageNum")
+    @Operation(summary = "获取消息所在页码")
+    public Result<Integer> getMsgPageNum(@Schema(description = "消息id") @RequestParam("messageId") Long messageId,
+                                         @Schema(description = "每页条数") @RequestParam(value = "pageSize", defaultValue = "20") Integer pageSize) {
+        return Result.success(chatMessageService.getMsgPageNum(messageId, pageSize));
     }
 
     @PostMapping("/message/share")

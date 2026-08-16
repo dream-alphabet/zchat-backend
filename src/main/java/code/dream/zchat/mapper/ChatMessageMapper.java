@@ -23,6 +23,16 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
 
     ChatMessageRes selectChatMessageById(@Param("messageId") Long messageId, @Param("currUserId") String currUserId);
 
+    /**
+     * 搜索聊天记录（文本消息和普通文件消息，排除已撤回消息）
+     */
+    IPage<ChatMessageRes> searchMsgList(IPage<ChatMessageRes> page, @Param("sessionId") String sessionId, @Param("keyword") String keyword, @Param("status") Integer status);
+
+    /**
+     * 统计比指定消息更新的消息数量（用于计算消息所在页码）
+     */
+    Integer countMsgAbove(@Param("sessionId") String sessionId, @Param("messageId") Long messageId);
+
     List<UnreadCountDO> getUnreadCount(@Param("userId") String userId,
                                        @Param("groupIds") List<String> groupIds,
                                        @Param("lastOffTime") Long lastOffTime);
