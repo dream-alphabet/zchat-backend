@@ -2,6 +2,7 @@ package code.dream.zchat.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import code.dream.zchat.config.AppConfig;
+import code.dream.zchat.entity.enums.ContactPermissionEnum;
 import code.dream.zchat.entity.enums.FileTypeEnum;
 import code.dream.zchat.entity.enums.UserContactStatusEnum;
 import code.dream.zchat.entity.po.ChatFile;
@@ -151,15 +152,23 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         String currentUserId = currUser.getUserId();
 
         // 获取好友列表（user_contact中status=1且contact_type=0）
+        // 仅聊天是单向的：好友设置了我为仅聊天（好友不让我看他的朋友圈），时间线里不显示他的动态；
+        // 我设置好友仅聊天只影响对方看我的，不影响我看对方的
         List<UserContact> friends = userContactMapper.selectList(
                 new LambdaQueryWrapper<UserContact>()
                         .eq(UserContact::getUserId, currentUserId)
                         .eq(UserContact::getContactType, 0)
                         .eq(UserContact::getStatus, 1)
         );
-        List<String> userIds = friends.stream()
-                .map(UserContact::getContactId)
-                .collect(Collectors.toList());
+        List<String> userIds = new ArrayList<>();
+        for (UserContact friend : friends) {
+            // 对方是否允许我看他的朋友圈（对方设置了我仅聊天则不显示）
+            UserContact reverse = userContactMapper.findByUserIdAndContactId(friend.getContactId(), currentUserId);
+            if (reverse != null && ContactPermissionEnum.ONLY_CHAT.getPermission().equals(reverse.getPermission())) {
+                continue;
+            }
+            userIds.add(friend.getContactId());
+        }
         userIds.add(currentUserId); // 包含自己
 
         // SQL层已做可见性过滤，直接用标准分页
@@ -192,11 +201,12 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
             UserContact contact = userContactMapper.findByUserIdAndContactId(currentUserId, targetUserId);
             if (contact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(contact.getStatus())) {
                 // 不是好友，返回空列表
-                PageRes<MomentsTimelineRes> res = new PageRes<>();
-                res.setList(List.of());
-                res.setTotal(0);
-                res.setPages(0);
-                return res;
+                return emptyTimeline();
+            }
+            // 仅聊天是单向的：对方设置了我为仅聊天，我不能查看对方的朋友圈
+            UserContact reverse = userContactMapper.findByUserIdAndContactId(targetUserId, currentUserId);
+            if (reverse != null && ContactPermissionEnum.ONLY_CHAT.getPermission().equals(reverse.getPermission())) {
+                return emptyTimeline();
             }
         }
 
@@ -222,6 +232,17 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         String userId = currUser.getUserId();
         // 保存背景图片（转jpg，按userId命名）
         FileTools.saveAvatar(req.getBackground(), userId, appConfig.getFileFolder() + "/" + MOMENTS_BACKGROUND_FOLDER);
+    }
+
+    /**
+     * 返回空时间线
+     */
+    private PageRes<MomentsTimelineRes> emptyTimeline() {
+        PageRes<MomentsTimelineRes> res = new PageRes<>();
+        res.setList(List.of());
+        res.setTotal(0);
+        res.setPages(0);
+        return res;
     }
 
     /**

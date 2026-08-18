@@ -15,4 +15,10 @@ public class HandleApplyReq {
     @NotNull
     @Schema(description = "处理状态")
     private Integer status;
+
+    @Schema(description = "处理备注（给申请人设置的备注，仅好友申请有效）", nullable = true)
+    private String handleRemark;
+
+    @Schema(description = "处理权限 0:允许看朋友圈 1:仅聊天（仅好友申请有效）", nullable = true)
+    private Integer handlePermission;
 }

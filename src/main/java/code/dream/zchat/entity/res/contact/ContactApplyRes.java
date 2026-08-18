@@ -23,6 +23,14 @@ public class ContactApplyRes {
     private Integer status;
     @Schema(description = "申请信息")
     private String applyInfo;
+    @Schema(description = "申请备注", nullable = true)
+    private String applyRemark;
+    @Schema(description = "申请权限 0:允许看朋友圈 1:仅聊天", nullable = true)
+    private Integer applyPermission;
+    @Schema(description = "处理备注", nullable = true)
+    private String handleRemark;
+    @Schema(description = "处理权限 0:允许看朋友圈 1:仅聊天", nullable = true)
+    private Integer handlePermission;
     @Schema(description = "申请时间")
     private Long applyTime;
     @Schema(description = "处理时间")

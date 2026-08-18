@@ -19,4 +19,10 @@ public class ContactInfoRes {
     private Integer groupStatus;
     @Schema(description = "会话id")
     private String sessionId;
+    @Schema(description = "消息免打扰 0:关闭 1:开启(仅好友有效)", nullable = true)
+    private Integer disturb;
+    @Schema(description = "朋友圈权限 0:允许看朋友圈 1:仅聊天(仅好友有效)", nullable = true)
+    private Integer permission;
+    @Schema(description = "对方是否允许我看他的朋友圈(仅好友有效)", nullable = true)
+    private Boolean canViewMoments;
 }

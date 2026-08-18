@@ -26,7 +26,7 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     /**
      * 搜索聊天记录（文本消息和普通文件消息，排除已撤回消息）
      */
-    IPage<ChatMessageRes> searchMsgList(IPage<ChatMessageRes> page, @Param("sessionId") String sessionId, @Param("keyword") String keyword, @Param("status") Integer status);
+    IPage<ChatMessageRes> searchMsgList(IPage<ChatMessageRes> page, @Param("sessionId") String sessionId, @Param("keyword") String keyword, @Param("status") Integer status, @Param("currUserId") String currUserId);
 
     /**
      * 统计比指定消息更新的消息数量（用于计算消息所在页码）

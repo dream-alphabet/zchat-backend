@@ -8,6 +8,7 @@
                cs.last_receive_time,
                uc.contact_type AS contact_type,
                uc.remark,
+               uc.disturb,
                case
                    when uc.contact_type = 0 then u.nickname
                    when uc.contact_type = 1 then g.group_name
@@ -26,6 +27,7 @@
                cs.last_receive_time,
                uc.contact_type AS contact_type,
                uc.remark,
+               uc.disturb,
                case
                    when uc.contact_type = 0 then u.nickname
                    when uc.contact_type = 1 then g.group_name

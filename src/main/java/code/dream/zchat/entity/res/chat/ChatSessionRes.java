@@ -19,4 +19,6 @@ public class ChatSessionRes {
     private String lastMessage;
     @Schema(description = "最后接受消息时间(时间戳毫秒)")
     private Long lastReceiveTime;
+    @Schema(description = "消息免打扰 0:关闭 1:开启")
+    private Integer disturb;
 }

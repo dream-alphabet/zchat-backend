@@ -62,6 +62,18 @@ public class UserContact implements Serializable {
     private String groupNickname;
 
     /**
+     * 消息免打扰 0:关闭 1:开启
+     */
+    @TableField("disturb")
+    private Integer disturb;
+
+    /**
+     * 朋友圈权限 0:允许看朋友圈 1:仅聊天(仅好友有效)
+     */
+    @TableField("permission")
+    private Integer permission;
+
+    /**
      * 创建时间
      */
     @TableField("create_time")

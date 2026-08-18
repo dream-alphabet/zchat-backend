@@ -11,4 +11,8 @@ public class UpdateContactSettingReq {
     private String remark;
     @Schema(description = "在群聊中的昵称", nullable = true)
     private String groupNickname;
+    @Schema(description = "消息免打扰 0:关闭 1:开启", nullable = true)
+    private Integer disturb;
+    @Schema(description = "朋友圈权限 0:允许看朋友圈 1:仅聊天(仅好友有效)", nullable = true)
+    private Integer permission;
 }

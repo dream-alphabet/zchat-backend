@@ -25,6 +25,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * <p>
@@ -89,6 +90,17 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (currUserId.equals(contactId)) {
             throw new AppException("不能和自己添加好友");
         }
+        // 好友申请才能设置备注和权限，群聊申请忽略（进群没有权限一说）
+        boolean isUserApply = contactTypeEnum == UserContactTypeEnum.USER;
+        if (!isUserApply) {
+            sendApplyReq.setApplyRemark(null);
+            sendApplyReq.setApplyPermission(null);
+        }
+        // 校验权限值合法
+        Integer applyPermission = sendApplyReq.getApplyPermission();
+        if (isUserApply && applyPermission != null && ContactPermissionEnum.getByPermission(applyPermission) == null) {
+            throw new AppException("朋友圈权限无效");
+        }
         // 查询是否已经为好友
         UserContact userContact = userContactMapper.findByUserIdAndContactId(currUserId, contactId);
         if (userContact != null && UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
@@ -105,7 +117,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (contactTypeEnum == UserContactTypeEnum.USER) {
             User contact = userMapper.selectById(contactId);
             if (JoinTypeEnum.DIRECT_ADD.getType().equals(contact.getJoinType())) {
-                addContact(currUserId, contactId, contactTypeEnum.getType());
+                addContact(currUserId, contactId, contactTypeEnum.getType(), null, null, null, null);
                 return JoinTypeEnum.DIRECT_ADD.getType();
             }
         } else if (contactTypeEnum == UserContactTypeEnum.GROUP) {
@@ -114,7 +126,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
                 throw new AppException("群聊已解散");
             }
             if (JoinTypeEnum.DIRECT_ADD.getType().equals(group.getJoinType())) {
-                addContact(currUserId, contactId, contactTypeEnum.getType());
+                addContact(currUserId, contactId, contactTypeEnum.getType(), null, null, null, null);
                 return JoinTypeEnum.DIRECT_ADD.getType();
             }
         }
@@ -130,6 +142,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             updateWrapper.set(UserContactApply::getStatus, UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
             // 更新申请信息
             updateWrapper.set(UserContactApply::getApplyInfo, sendApplyReq.getApplyInfo());
+            updateWrapper.set(UserContactApply::getApplyRemark, sendApplyReq.getApplyRemark());
+            updateWrapper.set(UserContactApply::getApplyPermission, sendApplyReq.getApplyPermission());
             updateWrapper.set(UserContactApply::getApplyTime, sendTime);
             updateWrapper.set(UserContactApply::getHandleTime, null);
             updateWrapper.eq(UserContactApply::getApplyId, existApply.getApplyId());
@@ -153,6 +167,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             apply.setContactId(contactId);
             apply.setContactType(contactTypeEnum.getType());
             apply.setApplyInfo(sendApplyReq.getApplyInfo());
+            apply.setApplyRemark(sendApplyReq.getApplyRemark());
+            apply.setApplyPermission(sendApplyReq.getApplyPermission());
             apply.setApplyTime(sendTime);
             userContactApplyMapper.insert(apply);
             // 向接收方发送申请消息
@@ -187,10 +203,23 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             throw new AppException("您无权处理该申请");
         }
         long now = System.currentTimeMillis();
+        // 好友申请才能设置备注和权限，群聊申请忽略
+        boolean isUserApply = Objects.equals(apply.getContactType(), UserContactTypeEnum.USER.getType());
+        if (!isUserApply) {
+            handleApplyReq.setHandleRemark(null);
+            handleApplyReq.setHandlePermission(null);
+        }
+        // 校验权限值合法
+        Integer handlePermission = handleApplyReq.getHandlePermission();
+        if (isUserApply && handlePermission != null && ContactPermissionEnum.getByPermission(handlePermission) == null) {
+            throw new AppException("朋友圈权限无效");
+        }
         // 更新状态
         LambdaUpdateWrapper<UserContactApply> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.set(UserContactApply::getStatus, status);
         updateWrapper.set(UserContactApply::getHandleTime, now);
+        updateWrapper.set(UserContactApply::getHandleRemark, handleApplyReq.getHandleRemark());
+        updateWrapper.set(UserContactApply::getHandlePermission, handleApplyReq.getHandlePermission());
         updateWrapper.eq(UserContactApply::getApplyId, applyId);
         userContactApplyMapper.update(updateWrapper);
         // 如果是同意申请，添加联系人关系
@@ -198,7 +227,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             Integer contactType = apply.getContactType();
             String applyUserId = apply.getApplyUserId();
             String contactId = apply.getContactId();
-            addContact(applyUserId, contactId, contactType);
+            addContact(applyUserId, contactId, contactType, apply.getApplyRemark(), apply.getApplyPermission(),
+                    handleApplyReq.getHandleRemark(), handleApplyReq.getHandlePermission());
         }
     }
 
@@ -258,6 +288,18 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         }
         String remark = updateContactSettingReq.getRemark();
         String groupNickname = updateContactSettingReq.getGroupNickname();
+        Integer disturb = updateContactSettingReq.getDisturb();
+        Integer permission = updateContactSettingReq.getPermission();
+        // 好友和群聊都支持消息免打扰
+        if (disturb != null && DisturbStatusEnum.getByStatus(disturb) == null) {
+            throw new AppException("免打扰状态无效");
+        }
+        // 朋友圈权限仅好友有效，群聊忽略
+        if (UserContactTypeEnum.GROUP.getType().equals(userContact.getContactType())) {
+            permission = null;
+        } else if (permission != null && ContactPermissionEnum.getByPermission(permission) == null) {
+            throw new AppException("朋友圈权限无效");
+        }
         LambdaUpdateWrapper<UserContact> updateWrapper = new LambdaUpdateWrapper<>();
         // 如果备注不为空
         if (!StringTools.isEmpty(remark)) {
@@ -268,6 +310,14 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
                 && !StringTools.isEmpty(groupNickname)) {
             updateWrapper.set(UserContact::getGroupNickname, groupNickname);
         }
+        // 消息免打扰（好友和群聊通用）
+        if (disturb != null) {
+            updateWrapper.set(UserContact::getDisturb, disturb);
+        }
+        // 朋友圈权限（仅好友）
+        if (permission != null) {
+            updateWrapper.set(UserContact::getPermission, permission);
+        }
         updateWrapper.set(UserContact::getUpdateTime, System.currentTimeMillis());
         updateWrapper.eq(UserContact::getUserId, currUserId);
         updateWrapper.eq(UserContact::getContactId, contactId);
@@ -275,13 +325,19 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
     }
 
     // 添加联系人
-    private void addContact(String applyUserId, String contactId, Integer contactType) {
+    // applyRemark/applyPermission: 申请方给接收方设置的备注和权限(写入申请方行)
+    // handleRemark/handlePermission: 接收方给申请方设置的备注和权限(写入接收方行)
+    private void addContact(String applyUserId, String contactId, Integer contactType,
+                            String applyRemark, Integer applyPermission,
+                            String handleRemark, Integer handlePermission) {
         long now = System.currentTimeMillis();
         UserContact userContact = new UserContact();
         userContact.setUserId(applyUserId);
         userContact.setContactId(contactId);
         userContact.setContactType(contactType);
         userContact.setStatus(UserContactStatusEnum.FRIEND.getStatus());
+        userContact.setRemark(applyRemark);
+        userContact.setPermission(applyPermission);
         userContact.setCreateTime(now);
         userContact.setUpdateTime(now);
         // 如果为0说明是第一次添加为好友，大于0说明之前有添加过
@@ -295,6 +351,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             userContact.setContactId(applyUserId);
             userContact.setContactType(contactType);
             userContact.setStatus(UserContactStatusEnum.FRIEND.getStatus());
+            userContact.setRemark(handleRemark);
+            userContact.setPermission(handlePermission);
             userContact.setCreateTime(now);
             userContact.setUpdateTime(now);
             if (updateStatus(userContact) <= 0) {
@@ -362,9 +420,12 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
     }
 
     // 更新联系人状态
+    // 备注/权限仅在非空时覆盖，避免清掉用户已有的设置（如拉黑后解除好友）
     private int updateStatus(UserContact userContact) {
         LambdaUpdateWrapper<UserContact> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.set(UserContact::getStatus, userContact.getStatus());
+        updateWrapper.set(userContact.getRemark() != null, UserContact::getRemark, userContact.getRemark());
+        updateWrapper.set(userContact.getPermission() != null, UserContact::getPermission, userContact.getPermission());
         updateWrapper.set(UserContact::getUpdateTime, userContact.getUpdateTime());
         updateWrapper.eq(UserContact::getUserId, userContact.getUserId());
         updateWrapper.eq(UserContact::getContactId, userContact.getContactId());
@@ -386,6 +447,16 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())
                     && !StringTools.isEmpty(userContact.getRemark())) {
                 contactInfoRes.setContactName(userContact.getRemark());
+            }
+            // 好友才返回免打扰和朋友圈权限
+            if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+                contactInfoRes.setDisturb(userContact.getDisturb());
+                contactInfoRes.setPermission(userContact.getPermission());
+                // 对方是否允许我看他的朋友圈（仅聊天为单向：对方设置我仅聊天，我看不到对方的朋友圈）
+                UserContact reverse = userContactMapper.findByUserIdAndContactId(contact.getUserId(), currUser.getUserId());
+                boolean canViewMoments = reverse == null
+                        || !ContactPermissionEnum.ONLY_CHAT.getPermission().equals(reverse.getPermission());
+                contactInfoRes.setCanViewMoments(canViewMoments);
             }
         }
         // 设置会话id
@@ -409,6 +480,10 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())
                     && !StringTools.isEmpty(userContact.getRemark())) {
                 contactInfoRes.setContactName(userContact.getRemark());
+            }
+            // 群聊也支持消息免打扰
+            if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+                contactInfoRes.setDisturb(userContact.getDisturb());
             }
         }
         // 获取群聊总人数

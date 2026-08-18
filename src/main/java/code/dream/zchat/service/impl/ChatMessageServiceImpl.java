@@ -68,7 +68,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         String sessionId = getSessionId(currUserId, searchMsgReq.getContactId());
         IPage<ChatMessageRes> page = new Page<>(searchMsgReq.getPage(), searchMsgReq.getPageSize());
         // 只搜索已发送的消息（排除已撤回）
-        return PageRes.fromPage(chatMessageMapper.searchMsgList(page, sessionId, searchMsgReq.getKeyword(), MessageStatusEnum.SENT.getStatus()));
+        return PageRes.fromPage(chatMessageMapper.searchMsgList(page, sessionId, searchMsgReq.getKeyword(), MessageStatusEnum.SENT.getStatus(), currUserId));
     }
 
     @Override

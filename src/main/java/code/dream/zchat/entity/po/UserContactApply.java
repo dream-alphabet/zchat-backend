@@ -70,6 +70,30 @@ public class UserContactApply implements Serializable {
     private String applyInfo;
 
     /**
+     * 申请备注（申请人给接收人设置的备注，仅私聊申请有效）
+     */
+    @TableField("apply_remark")
+    private String applyRemark;
+
+    /**
+     * 申请权限 0:允许看朋友圈 1:仅聊天（仅私聊申请有效）
+     */
+    @TableField("apply_permission")
+    private Integer applyPermission;
+
+    /**
+     * 处理备注（接收人给申请人设置的备注，仅私聊申请有效）
+     */
+    @TableField("handle_remark")
+    private String handleRemark;
+
+    /**
+     * 处理权限 0:允许看朋友圈 1:仅聊天（仅私聊申请有效）
+     */
+    @TableField("handle_permission")
+    private Integer handlePermission;
+
+    /**
      * 申请时间
      */
     @TableField("apply_time")
