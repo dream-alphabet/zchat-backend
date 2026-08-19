@@ -25,4 +25,8 @@ public class ContactInfoRes {
     private Integer permission;
     @Schema(description = "对方是否允许我看他的朋友圈(仅好友有效)", nullable = true)
     private Boolean canViewMoments;
+    @Schema(description = "性别 0:女 1:男(仅好友有效)", nullable = true)
+    private Integer gender;
+    @Schema(description = "个性签名(仅好友有效)", nullable = true)
+    private String personDesc;
 }

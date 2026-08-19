@@ -290,9 +290,14 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         String groupNickname = updateContactSettingReq.getGroupNickname();
         Integer disturb = updateContactSettingReq.getDisturb();
         Integer permission = updateContactSettingReq.getPermission();
+        Integer isTop = updateContactSettingReq.getIsTop();
         // 好友和群聊都支持消息免打扰
         if (disturb != null && DisturbStatusEnum.getByStatus(disturb) == null) {
             throw new AppException("免打扰状态无效");
+        }
+        // 会话置顶（好友和群聊通用）
+        if (isTop != null && isTop != 0 && isTop != 1) {
+            throw new AppException("置顶状态无效");
         }
         // 朋友圈权限仅好友有效，群聊忽略
         if (UserContactTypeEnum.GROUP.getType().equals(userContact.getContactType())) {
@@ -318,6 +323,10 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (permission != null) {
             updateWrapper.set(UserContact::getPermission, permission);
         }
+        // 会话置顶（好友和群聊通用）
+        if (isTop != null) {
+            updateWrapper.set(UserContact::getIsTop, isTop);
+        }
         updateWrapper.set(UserContact::getUpdateTime, System.currentTimeMillis());
         updateWrapper.eq(UserContact::getUserId, currUserId);
         updateWrapper.eq(UserContact::getContactId, contactId);
@@ -336,7 +345,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         userContact.setContactId(contactId);
         userContact.setContactType(contactType);
         userContact.setStatus(UserContactStatusEnum.FRIEND.getStatus());
-        userContact.setRemark(applyRemark);
+        if (!StringTools.isEmpty(applyRemark)) {
+            userContact.setRemark(applyRemark);
+        }
         userContact.setPermission(applyPermission);
         userContact.setCreateTime(now);
         userContact.setUpdateTime(now);
@@ -351,7 +362,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             userContact.setContactId(applyUserId);
             userContact.setContactType(contactType);
             userContact.setStatus(UserContactStatusEnum.FRIEND.getStatus());
-            userContact.setRemark(handleRemark);
+            if (!StringTools.isEmpty(handleRemark)) {
+                userContact.setRemark(handleRemark);
+            }
             userContact.setPermission(handlePermission);
             userContact.setCreateTime(now);
             userContact.setUpdateTime(now);
@@ -452,6 +465,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
                 contactInfoRes.setDisturb(userContact.getDisturb());
                 contactInfoRes.setPermission(userContact.getPermission());
+                // 好友才返回对方的性别和个性签名
+                contactInfoRes.setGender(contact.getGender());
+                contactInfoRes.setPersonDesc(contact.getPersonDesc());
                 // 对方是否允许我看他的朋友圈（仅聊天为单向：对方设置我仅聊天，我看不到对方的朋友圈）
                 UserContact reverse = userContactMapper.findByUserIdAndContactId(contact.getUserId(), currUser.getUserId());
                 boolean canViewMoments = reverse == null

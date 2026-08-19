@@ -9,6 +9,7 @@
                uc.contact_type AS contact_type,
                uc.remark,
                uc.disturb,
+               uc.is_top AS is_top,
                case
                    when uc.contact_type = 0 then u.nickname
                    when uc.contact_type = 1 then g.group_name
@@ -19,7 +20,7 @@
                  left join user u on uc.contact_type = 0 and u.user_id = uc.contact_id
                  left join group_info g on uc.contact_type = 1 and g.group_id = uc.contact_id
         WHERE csu.user_id = #{userId}
-        ORDER BY cs.last_receive_time desc;
+        ORDER BY uc.is_top desc, cs.last_receive_time desc;
     </select>
     <select id="getSession" resultType="code.dream.zchat.entity.res.chat.ChatSessionRes">
         SELECT csu.*,
@@ -28,6 +29,7 @@
                uc.contact_type AS contact_type,
                uc.remark,
                uc.disturb,
+               uc.is_top AS is_top,
                case
                    when uc.contact_type = 0 then u.nickname
                    when uc.contact_type = 1 then g.group_name

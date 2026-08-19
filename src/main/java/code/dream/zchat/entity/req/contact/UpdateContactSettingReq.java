@@ -15,4 +15,6 @@ public class UpdateContactSettingReq {
     private Integer disturb;
     @Schema(description = "朋友圈权限 0:允许看朋友圈 1:仅聊天(仅好友有效)", nullable = true)
     private Integer permission;
+    @Schema(description = "会话置顶 0:未置顶 1:置顶", nullable = true)
+    private Integer isTop;
 }

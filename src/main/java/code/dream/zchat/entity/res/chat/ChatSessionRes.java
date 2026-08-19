@@ -21,4 +21,6 @@ public class ChatSessionRes {
     private Long lastReceiveTime;
     @Schema(description = "消息免打扰 0:关闭 1:开启")
     private Integer disturb;
+    @Schema(description = "会话置顶 0:未置顶 1:置顶")
+    private Integer isTop;
 }

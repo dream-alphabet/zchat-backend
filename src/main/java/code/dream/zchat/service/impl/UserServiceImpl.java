@@ -5,6 +5,7 @@ import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.req.user.LoginReq;
 import code.dream.zchat.entity.req.user.RegisterReq;
 import code.dream.zchat.entity.req.user.UpdateAvatarReq;
+import code.dream.zchat.entity.req.user.UpdateUserInfoReq;
 import code.dream.zchat.entity.res.user.LoginRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.UserMapper;
@@ -14,6 +15,7 @@ import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -99,5 +101,42 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         String userId = UserContextUtils.getUser().getUserId();
         // 保存头像到本地
         FileTools.saveAvatar(avatar, userId, appConfig.getFileFolder() + "/" + AVATAR_FOLDER);
+    }
+
+    @Override
+    public User updateInfo(UpdateUserInfoReq updateUserInfoReq) {
+        String userId = UserContextUtils.getUser().getUserId();
+        Integer gender = updateUserInfoReq.getGender();
+        String personDesc = updateUserInfoReq.getPersonDesc();
+        Integer joinType = updateUserInfoReq.getJoinType();
+        // 校验性别
+        if (gender != null && gender != 0 && gender != 1) {
+            throw new AppException("性别无效");
+        }
+        // 校验添加类型
+        if (joinType != null && joinType != 0 && joinType != 1) {
+            throw new AppException("添加类型无效");
+        }
+        // 校验个性签名长度
+        if (personDesc != null && personDesc.length() > 200) {
+            throw new AppException("个性签名不能超过200字");
+        }
+        LambdaUpdateWrapper<User> updateWrapper = new LambdaUpdateWrapper<>();
+        // 性别非空才更新
+        if (gender != null) {
+            updateWrapper.set(User::getGender, gender);
+        }
+        // 添加类型非空才更新
+        if (joinType != null) {
+            updateWrapper.set(User::getJoinType, joinType);
+        }
+        // 个性签名只要传了就更新(空字符串表示清空签名)
+        if (personDesc != null) {
+            updateWrapper.set(User::getPersonDesc, personDesc);
+        }
+        updateWrapper.eq(User::getUserId, userId);
+        update(updateWrapper);
+        // 返回最新用户信息
+        return getById(userId);
     }
 }

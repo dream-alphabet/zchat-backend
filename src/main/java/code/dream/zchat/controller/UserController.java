@@ -4,6 +4,7 @@ import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.req.user.LoginReq;
 import code.dream.zchat.entity.req.user.RegisterReq;
 import code.dream.zchat.entity.req.user.UpdateAvatarReq;
+import code.dream.zchat.entity.req.user.UpdateUserInfoReq;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.user.CaptchaRes;
 import code.dream.zchat.entity.res.user.LoginRes;
@@ -92,6 +93,13 @@ public class UserController {
     public Result<String> updateAvatar(@Valid UpdateAvatarReq updateAvatarReq) {
         userService.updateAvatar(updateAvatarReq);
         return Result.success("success");
+    }
+
+    @PostMapping("/updateInfo")
+    @Operation(summary = "更新用户信息(性别/个性签名/添加类型)")
+    public Result<User> updateInfo(@RequestBody UpdateUserInfoReq updateUserInfoReq) {
+        User user = userService.updateInfo(updateUserInfoReq);
+        return Result.success(user);
     }
 
     // 校验验证码

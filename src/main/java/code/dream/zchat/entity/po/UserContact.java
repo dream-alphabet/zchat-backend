@@ -74,6 +74,12 @@ public class UserContact implements Serializable {
     private Integer permission;
 
     /**
+     * 会话置顶 0:未置顶 1:置顶
+     */
+    @TableField("is_top")
+    private Integer isTop;
+
+    /**
      * 创建时间
      */
     @TableField("create_time")

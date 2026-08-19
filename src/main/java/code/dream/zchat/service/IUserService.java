@@ -4,6 +4,7 @@ import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.req.user.LoginReq;
 import code.dream.zchat.entity.req.user.RegisterReq;
 import code.dream.zchat.entity.req.user.UpdateAvatarReq;
+import code.dream.zchat.entity.req.user.UpdateUserInfoReq;
 import code.dream.zchat.entity.res.user.LoginRes;
 import com.baomidou.mybatisplus.extension.service.IService;
 
@@ -21,4 +22,6 @@ public interface IUserService extends IService<User> {
     LoginRes login(LoginReq loginReq);
 
     void updateAvatar(UpdateAvatarReq updateAvatarReq);
+
+    User updateInfo(UpdateUserInfoReq updateUserInfoReq);
 }
