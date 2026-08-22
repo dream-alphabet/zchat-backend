@@ -125,7 +125,8 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (!ArrayUtils.contains(new int[]{
                 MessageTypeEnum.TEXT.getType(),
                 MessageTypeEnum.FILE.getType(),
-                MessageTypeEnum.PERSONAL_CARD.getType()
+                MessageTypeEnum.PERSONAL_CARD.getType(),
+                MessageTypeEnum.VOICE.getType()
         }, message.getMessageType())) {
             throw new AppException("该类型消息不能撤回");
         }

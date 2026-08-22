@@ -72,8 +72,7 @@
     <select id="countMsgAbove" resultType="java.lang.Integer">
         SELECT COUNT(*) FROM chat_message WHERE session_id = #{sessionId} AND message_id &gt; #{messageId}
     </select>
-    <select id="selectChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes"
-            parameterType="java.lang.Long">
+    <select id="selectChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
         SELECT cm.*,
                ifnull(
                        case

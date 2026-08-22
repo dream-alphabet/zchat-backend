@@ -128,13 +128,27 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         if (!StringTools.isEmpty(data)) {
             chatMessage.setData(data);
         }
+        // 语音消息校验时长(1~60秒)
+        if (MessageTypeEnum.VOICE == messageTypeEnum) {
+            Integer duration = null;
+            try {
+                if (!StringTools.isEmpty(data)) {
+                    duration = JSONUtil.parseObj(data).getInt("duration");
+                }
+            } catch (Exception e) {
+                throw new AppException("语音时长无效");
+            }
+            if (duration == null || duration < 1 || duration > 60) {
+                throw new AppException("语音时长无效");
+            }
+        }
         // 系统通知不能设置发送方id
         if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
             chatMessage.setSendUserId(senderUserId);
         }
         chatMessage.setSendTime(now);
-        // 如果是文件消息
-        if (MessageTypeEnum.FILE == messageTypeEnum) {
+        // 如果是文件消息/语音消息
+        if (MessageTypeEnum.FILE == messageTypeEnum || MessageTypeEnum.VOICE == messageTypeEnum) {
             // 文件
             MultipartFile file = sendMsgReq.getFile();
             if (file == null) {
