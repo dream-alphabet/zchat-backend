@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.ChatSessionUserMapper">
+    <!-- 机器人等无用户记录的会话，原始名称兜底为机器人昵称 -->
     <select id="getSessionList" resultType="code.dream.zchat.entity.res.chat.ChatSessionRes"
             parameterType="java.lang.String">
         SELECT csu.*,
@@ -11,7 +12,7 @@
                uc.disturb,
                uc.is_top AS is_top,
                case
-                   when uc.contact_type = 0 then u.nickname
+                   when uc.contact_type = 0 then ifnull(u.nickname, 'zchat机器人')
                    when uc.contact_type = 1 then g.group_name
                    end as origin_name
         FROM chat_session_user csu
@@ -31,7 +32,7 @@
                uc.disturb,
                uc.is_top AS is_top,
                case
-                   when uc.contact_type = 0 then u.nickname
+                   when uc.contact_type = 0 then ifnull(u.nickname, 'zchat机器人')
                    when uc.contact_type = 1 then g.group_name
                    end as origin_name
         FROM chat_session_user csu

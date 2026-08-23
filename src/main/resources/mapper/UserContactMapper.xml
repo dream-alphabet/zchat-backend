@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="code.dream.zchat.mapper.UserContactMapper">
+    <!-- 机器人等无用户记录的联系人，原始名称兜底为机器人昵称 -->
     <select id="getUserContactList" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
         SELECT uc.*,
                case
-                   when uc.contact_type = 0 then u.nickname
+                   when uc.contact_type = 0 then ifnull(u.nickname, 'zchat机器人')
                    when uc.contact_type = 1 then gi.group_name
                    end as origin_name
         FROM user_contact uc
@@ -17,7 +18,7 @@
     <select id="getUserContact" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
         SELECT uc.*,
                case
-                   when uc.contact_type = 0 then u.nickname
+                   when uc.contact_type = 0 then ifnull(u.nickname, 'zchat机器人')
                    when uc.contact_type = 1 then gi.group_name
                    end as origin_name
         FROM user_contact uc
@@ -31,7 +32,7 @@
     <select id="searchContact" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
         SELECT uc.*,
         case
-        when uc.contact_type = 0 then u.nickname
+        when uc.contact_type = 0 then ifnull(u.nickname, 'zchat机器人')
         when uc.contact_type = 1 then gi.group_name
         end as origin_name
         FROM user_contact uc

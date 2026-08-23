@@ -9,6 +9,7 @@ import code.dream.zchat.entity.req.user.UpdateUserInfoReq;
 import code.dream.zchat.entity.res.user.LoginRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.UserMapper;
+import code.dream.zchat.service.IUserContactService;
 import code.dream.zchat.service.IUserService;
 import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.RedisUtils;
@@ -19,6 +20,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.UUID;
@@ -38,8 +40,10 @@ import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
     private final RedisUtils redisUtils;
     private final AppConfig appConfig;
+    private final IUserContactService userContactService;
 
     @Override
+    @Transactional
     public void register(RegisterReq registerReq) {
         // 检查邮箱是否已经使用
         String email = registerReq.getEmail();
@@ -62,7 +66,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         user.setPassword(StringTools.md5(registerReq.getPassword()));
         user.setCreateTime(System.currentTimeMillis());
         save(user);
-        // TODO 添加机器人好友
+        // 添加机器人好友
+        userContactService.addRobotContact(user.getUserId());
     }
 
     @Override

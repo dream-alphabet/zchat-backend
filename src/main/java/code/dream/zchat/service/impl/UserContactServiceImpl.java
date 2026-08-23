@@ -27,6 +27,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.Objects;
 
+import static code.dream.zchat.constants.Constants.ROBOT_GREETING;
+import static code.dream.zchat.constants.Constants.ROBOT_NICKNAME;
+import static code.dream.zchat.constants.Constants.ROBOT_PERSON_DESC;
+import static code.dream.zchat.constants.Constants.ROBOT_USER_ID;
+
 /**
  * <p>
  * 联系人 服务实现类
@@ -62,6 +67,10 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
 
     @Override
     public ContactInfoRes getContactInfo(String contactId) {
+        // 机器人用户没有数据库记录，返回固定信息
+        if (ROBOT_USER_ID.equals(contactId)) {
+            return getRobotContactInfo();
+        }
         User user = userMapper.selectById(contactId);
         if (user != null) {
             return getUserContactInfo(user);
@@ -262,6 +271,10 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (contactTypeEnum == null) {
             throw new AppException("联系人类型无效");
         }
+        // 不能删除机器人
+        if (ROBOT_USER_ID.equals(contactId)) {
+            throw new AppException("不能删除机器人");
+        }
         String userId = UserContextUtils.getUser().getUserId();
         UserContact userContact = userContactMapper.findByUserIdAndContactId(userId, contactId);
         if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
@@ -331,6 +344,14 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         updateWrapper.eq(UserContact::getUserId, currUserId);
         updateWrapper.eq(UserContact::getContactId, contactId);
         update(updateWrapper);
+    }
+
+    // 添加机器人好友
+    // 机器人没有数据库记录，用备注充当显示名称
+    @Override
+    @Transactional
+    public void addRobotContact(String userId) {
+        addContact(userId, ROBOT_USER_ID, UserContactTypeEnum.USER.getType(), ROBOT_NICKNAME, null, null, null);
     }
 
     // 添加联系人
@@ -419,7 +440,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             sendMsgReq.setContactId(applyUserId);
             sendMsgReq.setContactType(contactType);
             sendMsgReq.setMessageType(MessageTypeEnum.TEXT.getType());
-            sendMsgReq.setMessageContent("我已同意添加你为好友，开始聊天吧");
+            // 机器人发送固定打招呼消息
+            sendMsgReq.setMessageContent(ROBOT_USER_ID.equals(contactId) ? ROBOT_GREETING : "我已同意添加你为好友，开始聊天吧");
             chatSessionService.sendMessage(sendMsgReq, contactId);
         } else if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
             // 群聊就发送一条系统通知
@@ -443,6 +465,27 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         updateWrapper.eq(UserContact::getUserId, userContact.getUserId());
         updateWrapper.eq(UserContact::getContactId, userContact.getContactId());
         return userContactMapper.update(updateWrapper);
+    }
+
+    // 机器人联系人信息(机器人没有用户表记录)
+    private ContactInfoRes getRobotContactInfo() {
+        String userId = UserContextUtils.getUser().getUserId();
+        // 只有好友关系存在才返回信息
+        UserContact userContact = userContactMapper.findByUserIdAndContactId(userId, ROBOT_USER_ID);
+        if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+            return null;
+        }
+        ContactInfoRes contactInfoRes = new ContactInfoRes();
+        contactInfoRes.setContactId(ROBOT_USER_ID);
+        contactInfoRes.setContactType(UserContactTypeEnum.USER.getType());
+        contactInfoRes.setContactName(ROBOT_NICKNAME);
+        contactInfoRes.setContactStatus(userContact.getStatus());
+        contactInfoRes.setDisturb(userContact.getDisturb());
+        contactInfoRes.setPersonDesc(ROBOT_PERSON_DESC);
+        // 机器人没有朋友圈，隐藏朋友圈入口
+        contactInfoRes.setCanViewMoments(false);
+        contactInfoRes.setSessionId(StringTools.getChatSessionId(new String[]{userId, ROBOT_USER_ID}));
+        return contactInfoRes;
     }
 
     private ContactInfoRes getUserContactInfo(User contact) {

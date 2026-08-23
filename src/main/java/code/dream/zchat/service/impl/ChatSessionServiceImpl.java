@@ -29,6 +29,8 @@ import org.springframework.web.multipart.MultipartFile;
 import java.util.List;
 
 import static code.dream.zchat.constants.Constants.MESSAGE_FOLDER;
+import static code.dream.zchat.constants.Constants.ROBOT_NICKNAME;
+import static code.dream.zchat.constants.Constants.ROBOT_USER_ID;
 
 /**
  * <p>
@@ -142,6 +144,25 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                 throw new AppException("语音时长无效");
             }
         }
+        // 聊天记录消息校验快照(1~100条)
+        if (MessageTypeEnum.CHAT_RECORD == messageTypeEnum) {
+            try {
+                if (StringTools.isEmpty(data)) {
+                    throw new AppException("聊天记录无效");
+                }
+                if (data.length() > 1024 * 1024) {
+                    throw new AppException("聊天记录无效");
+                }
+                int count = JSONUtil.parseObj(data).getJSONArray("messages").size();
+                if (count < 1 || count > 100) {
+                    throw new AppException("聊天记录无效");
+                }
+            } catch (AppException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new AppException("聊天记录无效");
+            }
+        }
         // 系统通知不能设置发送方id
         if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
             chatMessage.setSendUserId(senderUserId);
@@ -189,6 +210,12 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         chatMessage.setStatus(MessageStatusEnum.SENT.getStatus());
         User sender = userMapper.selectById(senderUserId);
+        // 机器人用户没有数据库记录，用固定昵称构造发送方
+        if (sender == null && ROBOT_USER_ID.equals(senderUserId)) {
+            sender = new User();
+            sender.setUserId(ROBOT_USER_ID);
+            sender.setNickname(ROBOT_NICKNAME);
+        }
         // 是否为挂断信令（用于挂断后将通话状态推送给挂断方自己）
         boolean isCallEndSignal = false;
         // 如果是webrtc信令消息，不需要插入到数据库

@@ -18,7 +18,8 @@ public enum MessageTypeEnum {
     RTC_SIGNAL(4, "", "webrtc信令消息"),
     SYSTEM_NOTICE(5, "", "系统通知"),
     PERSONAL_CARD(6, "", "名片(用户/群聊)"),
-    VOICE(7, "", "语音消息");
+    VOICE(7, "", "语音消息"),
+    CHAT_RECORD(8, "", "聊天记录");
 
     private final Integer type;
     private final String initMsg;

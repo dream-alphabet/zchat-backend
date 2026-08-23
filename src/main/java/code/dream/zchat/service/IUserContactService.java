@@ -34,5 +34,7 @@ public interface IUserContactService extends IService<UserContact> {
 
     void delContact(String contactId, Integer contactType);
 
+    void addRobotContact(String userId);
+
     void updateSetting(UpdateContactSettingReq updateContactSettingReq);
 }

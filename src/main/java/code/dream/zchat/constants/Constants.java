@@ -55,4 +55,12 @@ public class Constants {
     public static final String RTC_LOCK = "rtc_lock:";
     // 音视频通话开始时间key
     public static final String RTC_START_TIME_KEY = "rtc_start_time:";
+    // 机器人用户id(因为接口经常要校验联系人类型，所以加一个U)
+    public static final String ROBOT_USER_ID = "URobot";
+    // 机器人用户昵称
+    public static final String ROBOT_NICKNAME = "zchat机器人";
+    // 机器人打招呼消息
+    public static final String ROBOT_GREETING = "欢迎来到zchat, 如果需要聊天或者帮忙可以找我";
+    // 机器人个性签名
+    public static final String ROBOT_PERSON_DESC = "我是一个乐于助人的机器人，希望我可以帮上你的忙";
 }
