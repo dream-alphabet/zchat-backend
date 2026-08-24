@@ -1,7 +1,7 @@
 package code.dream.zchat.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
-import code.dream.zchat.config.AppConfig;
+import code.dream.zchat.config.AppConfigProperties;
 import code.dream.zchat.entity.enums.ContactPermissionEnum;
 import code.dream.zchat.entity.enums.FileTypeEnum;
 import code.dream.zchat.entity.enums.UserContactStatusEnum;
@@ -62,7 +62,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
     private final MomentsCommentMapper momentsCommentMapper;
     private final UserMapper userMapper;
     private final UserContactMapper userContactMapper;
-    private final AppConfig appConfig;
+    private final AppConfigProperties appConfigProperties;
 
     @Override
     @Transactional
@@ -115,7 +115,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
                     chatFile.setFileType(fileType.getType());
                     chatFileMapper.insert(chatFile);
                     // 保存文件到磁盘
-                    FileTools.saveFile(file, chatFile.getId(), appConfig.getFileFolder() + "/" + MOMENTS_FOLDER);
+                    FileTools.saveFile(file, chatFile.getId(), appConfigProperties.getFileFolder() + "/" + MOMENTS_FOLDER);
                 }
 
                 // 插入媒体记录
@@ -231,7 +231,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         User currUser = UserContextUtils.getUser();
         String userId = currUser.getUserId();
         // 保存背景图片（转jpg，按userId命名）
-        FileTools.saveAvatar(req.getBackground(), userId, appConfig.getFileFolder() + "/" + MOMENTS_BACKGROUND_FOLDER);
+        FileTools.saveAvatar(req.getBackground(), userId, appConfigProperties.getFileFolder() + "/" + MOMENTS_BACKGROUND_FOLDER);
     }
 
     /**
@@ -309,7 +309,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         if (userIds == null || userIds.isEmpty()) {
             return Map.of();
         }
-        List<User> users = userMapper.selectBatchIds(userIds);
+        List<User> users = userMapper.selectByIds(userIds);
         return users.stream()
                 .collect(Collectors.toMap(User::getUserId, User::getNickname, (a, b) -> a));
     }

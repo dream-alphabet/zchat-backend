@@ -1,6 +1,6 @@
 package code.dream.zchat.websocket;
 
-import code.dream.zchat.config.AppConfig;
+import code.dream.zchat.config.AppConfigProperties;
 import code.dream.zchat.websocket.handler.HeartBeatHandler;
 import code.dream.zchat.websocket.handler.WebsocketHandler;
 import io.netty.bootstrap.ServerBootstrap;
@@ -17,11 +17,11 @@ import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import io.netty.handler.logging.LogLevel;
 import io.netty.handler.logging.LoggingHandler;
 import io.netty.handler.timeout.IdleStateHandler;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-import javax.annotation.PreDestroy;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -31,7 +31,7 @@ public class NettyWebsocket implements Runnable {
     private static final EventLoopGroup bossGroup = new NioEventLoopGroup(1);
     private static final EventLoopGroup workerGroup = new NioEventLoopGroup();
 
-    private final AppConfig appConfig;
+    private final AppConfigProperties appConfigProperties;
     private final HeartBeatHandler heartBeatHandler;
     private final WebsocketHandler websocketHandler;
 
@@ -72,11 +72,11 @@ public class NettyWebsocket implements Runnable {
                     pipeline.addLast(websocketHandler);
                 }
             });
-            ChannelFuture channelFuture = bootstrap.bind(appConfig.getWsPort()).sync();
-            log.info("websocket服务启动成功，端口：{}", appConfig.getWsPort());
+            ChannelFuture channelFuture = bootstrap.bind(appConfigProperties.getWsPort()).sync();
+            log.info("websocket服务启动成功，端口：{}", appConfigProperties.getWsPort());
             channelFuture.channel().closeFuture().sync();
         } catch (Exception e) {
-            log.error("websocket服务启动失败，端口：{}", appConfig.getWsPort(), e);
+            log.error("websocket服务启动失败，端口：{}", appConfigProperties.getWsPort(), e);
         } finally {
             bossGroup.shutdownGracefully();
             workerGroup.shutdownGracefully();

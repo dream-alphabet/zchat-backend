@@ -4,7 +4,7 @@ import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.collector.ChatMessageMetricsCollector;
-import code.dream.zchat.config.AppConfig;
+import code.dream.zchat.config.AppConfigProperties;
 import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
@@ -49,7 +49,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private final ChatFileMapper chatFileMapper;
     private final ChannelContextUtils channelContextUtils;
     private final UserMapper userMapper;
-    private final AppConfig appConfig;
+    private final AppConfigProperties appConfigProperties;
     private final GroupMapper groupMapper;
     private final ChatSessionMapper chatSessionMapper;
     private final ChatMessageMetricsCollector chatMessageMetricsCollector;
@@ -197,10 +197,10 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                 chatFile.setFileType(fileType.getType());
                 chatFileMapper.insert(chatFile);
                 // 将用户上传的文件保存到指定目录
-                String savePath = FileTools.saveFile(file, chatFile.getId(), appConfig.getFileFolder() + "/" + MESSAGE_FOLDER);
+                String savePath = FileTools.saveFile(file, chatFile.getId(), appConfigProperties.getFileFolder() + "/" + MESSAGE_FOLDER);
                 // 如果上传的是视频，生成封面图
                 if (fileType == FileTypeEnum.VIDEO) {
-                    FileTools.generateCover(savePath, chatFile.getId(), appConfig.getFileFolder() + "/" + MESSAGE_FOLDER);
+                    FileTools.generateCover(savePath, chatFile.getId(), appConfigProperties.getFileFolder() + "/" + MESSAGE_FOLDER);
                 }
             }
             chatMessage.setFileId(chatFile.getId());
@@ -218,6 +218,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         // 是否为挂断信令（用于挂断后将通话状态推送给挂断方自己）
         boolean isCallEndSignal = false;
+        // 发送方昵称(为空说明是机器人)
+        String senderNickname = sender == null ? ROBOT_NICKNAME : sender.getNickname();
         // 如果是webrtc信令消息，不需要插入到数据库
         if (messageTypeEnum != MessageTypeEnum.RTC_SIGNAL) {
             chatMessageMapper.insert(chatMessage);
@@ -225,11 +227,10 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             String lastMessage = messageContent;
             // 系统通知群聊不需要表示谁说的
             if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
-                String nickname = sender.getNickname();
                 if (!StringTools.isEmpty(userContact.getGroupNickname())) {
-                    nickname = userContact.getGroupNickname();
+                    senderNickname = userContact.getGroupNickname();
                 }
-                lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? nickname + ": " : "") + lastMessage;
+                lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? senderNickname + ": " : "") + lastMessage;
             }
             // 如果是用户发送的消息，收集对应指标
             if (chatMessage.getSendUserId() != null) {
@@ -280,7 +281,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             }
         }
         ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
-        res.setSendUserNickname(sender.getNickname());
+        res.setSendUserNickname(senderNickname);
         // 如果是群聊，需要把sendUserNickname设置为groupNickname
         if (contactTypeEnum == UserContactTypeEnum.GROUP
                 && !StringTools.isEmpty(userContact.getGroupNickname())) {

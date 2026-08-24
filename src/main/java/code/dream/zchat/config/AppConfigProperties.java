@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 @Data
 @Component
 @ConfigurationProperties(prefix = "app")
-public class AppConfig {
+public class AppConfigProperties {
     // web服务端口
     private Integer webPort;
     // websocket服务端口

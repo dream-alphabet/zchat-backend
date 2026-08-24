@@ -1,7 +1,7 @@
 package code.dream.zchat.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
-import code.dream.zchat.config.AppConfig;
+import code.dream.zchat.config.AppConfigProperties;
 import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.group.CreateGroupReq;
@@ -45,7 +45,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     private final UserContactMapper userContactMapper;
     private final ChannelContextUtils channelContextUtils;
     private final UserContactApplyMapper userContactApplyMapper;
-    private final AppConfig appConfig;
+    private final AppConfigProperties appConfigProperties;
     private final ChatMessageMapper chatMessageMapper;
 
     @Override
@@ -67,7 +67,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         MultipartFile cover = createGroupReq.getCover();
         // 保存群封面
         if (cover != null) {
-            FileTools.saveAvatar(cover, groupId, appConfig.getFileFolder() + "/" + AVATAR_FOLDER);
+            FileTools.saveAvatar(cover, groupId, appConfigProperties.getFileFolder() + "/" + AVATAR_FOLDER);
         }
         long now = System.currentTimeMillis();
         // 新建群聊

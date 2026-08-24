@@ -1,6 +1,6 @@
 package code.dream.zchat;
 
-import code.dream.zchat.config.AppConfig;
+import code.dream.zchat.config.AppConfigProperties;
 import code.dream.zchat.websocket.NettyWebsocket;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -20,7 +20,7 @@ import java.sql.SQLException;
 public class InitRun implements ApplicationRunner {
     private final DataSource dataSource;
     private final NettyWebsocket nettyWebsocket;
-    private final AppConfig appConfig;
+    private final AppConfigProperties appConfigProperties;
 
     @Override
     public void run(ApplicationArguments args) {
@@ -29,7 +29,7 @@ public class InitRun implements ApplicationRunner {
             dataSource.getConnection();
             // 启动websocket服务
             new Thread(nettyWebsocket).start();
-            log.info("web服务启动成功，端口: {}", appConfig.getWebPort());
+            log.info("web服务启动成功，端口: {}", appConfigProperties.getWebPort());
         } catch (SQLException e) {
             log.error("数据库配置错误，请检查数据库配置");
         } catch (Exception e) {

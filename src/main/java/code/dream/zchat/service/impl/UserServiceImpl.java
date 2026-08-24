@@ -1,6 +1,6 @@
 package code.dream.zchat.service.impl;
 
-import code.dream.zchat.config.AppConfig;
+import code.dream.zchat.config.AppConfigProperties;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.req.user.LoginReq;
 import code.dream.zchat.entity.req.user.RegisterReq;
@@ -39,7 +39,7 @@ import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
 @RequiredArgsConstructor
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
     private final RedisUtils redisUtils;
-    private final AppConfig appConfig;
+    private final AppConfigProperties appConfigProperties;
     private final IUserContactService userContactService;
 
     @Override
@@ -105,7 +105,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         MultipartFile avatar = updateAvatarReq.getAvatar();
         String userId = UserContextUtils.getUser().getUserId();
         // 保存头像到本地
-        FileTools.saveAvatar(avatar, userId, appConfig.getFileFolder() + "/" + AVATAR_FOLDER);
+        FileTools.saveAvatar(avatar, userId, appConfigProperties.getFileFolder() + "/" + AVATAR_FOLDER);
     }
 
     @Override

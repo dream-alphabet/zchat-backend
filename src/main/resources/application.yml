@@ -31,6 +31,14 @@ spring:
       max-file-size: 120MB
       # 设置整个请求的最大大小
       max-request-size: 120MB
+  # ai相关配置
+  ai:
+    openai:
+      base-url: ${ai.base-url}
+      api-key: ${ai.api-key}
+      chat:
+        options:
+          model: ${ai.model}
 
 mybatis-plus:
   configuration:
