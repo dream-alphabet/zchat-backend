@@ -9,8 +9,8 @@ import org.springframework.stereotype.Component;
  */
 @Data
 @Component
-@ConfigurationProperties(prefix = "ai.robot")
+@ConfigurationProperties(prefix = "spring.ai.robot")
 public class AiRobotProperties {
     // 每分钟最多消息数
-    private Integer rateLimit = 10;
+    private int rateLimit = 10;
 }
