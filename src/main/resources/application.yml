@@ -39,6 +39,12 @@ spring:
       chat:
         options:
           model: ${ai.model}
+          max-tokens: 1500
+          max-completion-tokens: 1500
+          # 关闭深度思考
+          extra-body:
+            thinking:
+              type: disabled
     # 机器人ai配置
     robot:
       rate-limit: 10
