@@ -13,6 +13,7 @@ import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IChatSessionService;
+import code.dream.zchat.service.ai.IAiRobotService;
 import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
@@ -22,6 +23,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -54,6 +56,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private final ChatSessionMapper chatSessionMapper;
     private final ChatMessageMetricsCollector chatMessageMetricsCollector;
     private final RedisUtils redisUtils;
+    @Lazy
+    private final IAiRobotService aiRobotService;
 
     @Override
     public List<ChatSessionRes> getSessionList() {
@@ -298,6 +302,14 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             channelContextUtils.sendChatMessageToUser(res, senderUserId);
         }
         channelContextUtils.sendChatMessage(res);
+        // 发给机器人的消息触发ai回复(文本/图片/文件/语音), 异步处理
+        // 注意: triggerReply的contactId传的是发送方用户id(回复的接收方), 不是机器人id
+        if (contactTypeEnum == UserContactTypeEnum.USER && ROBOT_USER_ID.equals(contactId)
+                && (messageTypeEnum == MessageTypeEnum.TEXT || messageTypeEnum == MessageTypeEnum.FILE
+                        || messageTypeEnum == MessageTypeEnum.VOICE)) {
+            aiRobotService.triggerReply(sessionId, senderUserId, messageType, chatMessage.getFileType(),
+                    messageContent, chatMessage.getFileName(), chatMessage.getFileId());
+        }
         return res;
     }
 }
