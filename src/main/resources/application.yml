@@ -39,6 +39,15 @@ spring:
       chat:
         options:
           model: ${ai.model}
+    # 机器人ai配置
+    robot:
+      rate-limit: 10
+    chat:
+      memory:
+        repository:
+          jdbc:
+            # 自动初始化会话记忆表
+            initialize-schema: always
 
 mybatis-plus:
   configuration:
