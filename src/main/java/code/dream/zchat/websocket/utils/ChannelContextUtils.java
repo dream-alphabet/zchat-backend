@@ -201,6 +201,17 @@ public class ChannelContextUtils {
     }
 
     /**
+     * 推送机器人输入中状态
+     * @param userId 用户id
+     * @param sessionId 会话id
+     */
+    public void sendAiTyping(String userId, String sessionId) {
+        JSONObject data = new JSONObject();
+        data.set("sessionId", sessionId);
+        sendToClient(new ServerMsg(ServerMsgTypeEnum.AI_TYPING.getType(), data), UserContactTypeEnum.USER.getType(), userId);
+    }
+
+    /**
      * 发送联系人申请
      *
      * @param contactApply 联系人申请数据

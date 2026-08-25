@@ -158,4 +158,19 @@ public class RedisUtils {
         redisTemplate.delete(RTC_START_TIME_KEY + sessionId);
         return data;
     }
+
+    /**
+     * 限流计数(第一次调用时设置过期时间)
+     * @param key 计数key
+     * @param limit 上限
+     * @param expireSeconds 过期时间(秒)
+     * @return 是否在限制内
+     */
+    public boolean tryInc(String key, int limit, long expireSeconds) {
+        Long count = redisTemplate.opsForValue().increment(key);
+        if (count != null && count == 1) {
+            redisTemplate.expire(key, expireSeconds, TimeUnit.SECONDS);
+        }
+        return count != null && count <= limit;
+    }
 }

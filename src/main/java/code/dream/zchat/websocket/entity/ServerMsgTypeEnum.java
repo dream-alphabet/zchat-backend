@@ -15,7 +15,8 @@ public enum ServerMsgTypeEnum {
     UNREAD_COUNT("消息未读数量", "unreadCount"),
     RECALL_MESSAGE("撤回消息", "recallMessage"),
     DISSOLVE_GROUP("群聊已解散", "dissolveGroup"),
-    UPDATE_GROUP("修改群聊信息", "updateGroup");
+    UPDATE_GROUP("修改群聊信息", "updateGroup"),
+    AI_TYPING("机器人输入中", "aiTyping");
 
     private final String desc;
     private final String type;

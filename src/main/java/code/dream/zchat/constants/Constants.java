@@ -63,4 +63,18 @@ public class Constants {
     public static final String ROBOT_GREETING = "欢迎来到zchat, 如果需要聊天或者帮忙可以找我";
     // 机器人个性签名
     public static final String ROBOT_PERSON_DESC = "我是一个乐于助人的机器人，希望我可以帮上你的忙";
+    // 机器人限流key
+    public static final String AI_RATE_LIMIT_KEY = "ai:rate:";
+    // 机器人ai系统提示
+    public static final String ROBOT_AI_SYSTEM_PROMPT = "你是zchat的机器人助手，名字叫\"" + ROBOT_NICKNAME + "\"，"
+            + ROBOT_PERSON_DESC + "。你乐于助人，用简洁的中文回答，不知道的事情直接说明不要编造，"
+            + "尽量使用纯文本回答，除非必要不要使用markdown格式。";
+    // 机器人ai失败兜底文案
+    public static final String ROBOT_AI_BUSY_REPLY = "我现在有点忙，请稍后再试";
+    // 机器人限流文案
+    public static final String ROBOT_AI_LIMIT_REPLY = "你发得太快啦，稍等一下再聊吧";
+    // 机器人不支持的消息类型文案
+    public static final String ROBOT_AI_NOT_SUPPORTED_REPLY = "抱歉，我目前只能处理文字和图片消息";
+    // 机器人ai回复最大长度
+    public static final int ROBOT_AI_MAX_LENGTH = 2000;
 }
