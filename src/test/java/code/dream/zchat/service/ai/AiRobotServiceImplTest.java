@@ -24,6 +24,7 @@ import org.springframework.ai.chat.messages.UserMessage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.function.Consumer;
 
 import static code.dream.zchat.constants.Constants.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,10 +62,11 @@ class AiRobotServiceImplTest {
         aiRobotService = new AiRobotServiceImpl(chatClient, chatSessionService, redisUtils,
                 channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties);
         when(redisUtils.tryInc(anyString(), anyInt(), anyLong())).thenReturn(true);
-        when(chatClient.prompt()).thenReturn(requestSpec);
-        when(requestSpec.messages(any(UserMessage.class))).thenReturn(requestSpec);
-        when(requestSpec.advisors(any())).thenReturn(requestSpec);
-        when(requestSpec.call()).thenReturn(callResponseSpec);
+        // lenient: 限流/不支持类型等路径不会调用prompt链, 这些stub仅在调用ai的用例中生效
+        lenient().when(chatClient.prompt()).thenReturn(requestSpec);
+        lenient().when(requestSpec.messages(any(UserMessage.class))).thenReturn(requestSpec);
+        lenient().when(requestSpec.advisors(any(Consumer.class))).thenReturn(requestSpec);
+        lenient().when(requestSpec.call()).thenReturn(callResponseSpec);
     }
 
     // 文本消息触发ai并发送回复
@@ -183,7 +185,8 @@ class AiRobotServiceImplTest {
     @Test
     void missingImageDegradesToTextOnly() {
         when(callResponseSpec.content()).thenReturn("好的");
-        when(appConfigProperties.getFileFolder()).thenReturn(tempDir.toString());
+        // lenient: 文件记录不存在时loadImageMedia提前返回, 不会读取fileFolder
+        lenient().when(appConfigProperties.getFileFolder()).thenReturn(tempDir.toString());
         when(chatFileMapper.selectById(1)).thenReturn(null);
 
         aiRobotService.triggerReply("session1", "user1", MessageTypeEnum.FILE.getType(),
