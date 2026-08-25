@@ -61,7 +61,8 @@ class AiRobotServiceImplTest {
     void setUp() {
         aiRobotService = new AiRobotServiceImpl(chatClient, chatSessionService, redisUtils,
                 channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties);
-        when(redisUtils.tryInc(anyString(), anyInt(), anyLong())).thenReturn(true);
+        // lenient: 非文本/图片消息不消耗限流配额, 不调用tryInc, 此stub仅对走限流分支的用例生效
+        lenient().when(redisUtils.tryInc(anyString(), anyInt(), anyLong())).thenReturn(true);
         // lenient: 限流/不支持类型等路径不会调用prompt链, 这些stub仅在调用ai的用例中生效
         lenient().when(chatClient.prompt()).thenReturn(requestSpec);
         lenient().when(requestSpec.messages(any(UserMessage.class))).thenReturn(requestSpec);
