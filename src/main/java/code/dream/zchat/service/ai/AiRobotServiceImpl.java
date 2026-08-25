@@ -54,14 +54,14 @@ public class AiRobotServiceImpl implements IAiRobotService {
         ReentrantLock lock = USER_LOCKS.computeIfAbsent(contactId, k -> new ReentrantLock());
         lock.lock();
         try {
+            // 非文本/图片消息不消耗限流配额, 直接回复提示
+            if (!isAiRoute(messageType, fileType)) {
+                sendReply(contactId, sessionId, ROBOT_AI_NOT_SUPPORTED_REPLY);
+                return;
+            }
             // 限流(每分钟最多rateLimit条)
             if (!redisUtils.tryInc(AI_RATE_LIMIT_KEY + contactId, aiRobotProperties.getRateLimit(), 60)) {
                 sendReply(contactId, sessionId, ROBOT_AI_LIMIT_REPLY);
-                return;
-            }
-            // 是否需要调用ai(文本/图片), 其他类型直接回复提示
-            if (!isAiRoute(messageType, fileType)) {
-                sendReply(contactId, sessionId, ROBOT_AI_NOT_SUPPORTED_REPLY);
                 return;
             }
             // 推送正在输入状态
@@ -74,6 +74,10 @@ public class AiRobotServiceImpl implements IAiRobotService {
             sendReply(contactId, sessionId, ROBOT_AI_BUSY_REPLY);
         } finally {
             lock.unlock();
+            // 没有等待线程时移除锁, 防止map无限增长
+            if (!lock.hasQueuedThreads()) {
+                USER_LOCKS.remove(contactId, lock);
+            }
         }
     }
 
