@@ -1,0 +1,159 @@
+package code.dream.zchat.service.ai;
+
+import code.dream.zchat.config.AiRobotProperties;
+import code.dream.zchat.config.AppConfigProperties;
+import code.dream.zchat.entity.enums.FileTypeEnum;
+import code.dream.zchat.entity.enums.MessageTypeEnum;
+import code.dream.zchat.entity.enums.UserContactTypeEnum;
+import code.dream.zchat.entity.po.ChatFile;
+import code.dream.zchat.entity.req.chat.SendMsgReq;
+import code.dream.zchat.mapper.ChatFileMapper;
+import code.dream.zchat.service.IChatSessionService;
+import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.websocket.utils.ChannelContextUtils;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.content.Media;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+import org.springframework.util.MimeType;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+
+import static code.dream.zchat.constants.Constants.*;
+
+/**
+ * 机器人ai服务实现
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class AiRobotServiceImpl implements IAiRobotService {
+    private final ChatClient chatClient;
+    private final IChatSessionService chatSessionService;
+    private final RedisUtils redisUtils;
+    private final ChannelContextUtils channelContextUtils;
+    private final ChatFileMapper chatFileMapper;
+    private final AppConfigProperties appConfigProperties;
+    private final AiRobotProperties aiRobotProperties;
+
+    // 用户id与锁的映射(同一用户串行处理, 防止并发导致上下文错乱)
+    private static final ConcurrentHashMap<String, ReentrantLock> USER_LOCKS = new ConcurrentHashMap<>();
+
+    @Override
+    @Async("aiTaskExecutor")
+    public void triggerReply(String sessionId, String contactId, Integer messageType, Integer fileType,
+                             String messageContent, String fileName, Integer fileId) {
+        // 同一用户串行处理
+        ReentrantLock lock = USER_LOCKS.computeIfAbsent(contactId, k -> new ReentrantLock());
+        lock.lock();
+        try {
+            // 限流(每分钟最多rateLimit条)
+            if (!redisUtils.tryInc(AI_RATE_LIMIT_KEY + contactId, aiRobotProperties.getRateLimit(), 60)) {
+                sendReply(contactId, sessionId, ROBOT_AI_LIMIT_REPLY);
+                return;
+            }
+            // 是否需要调用ai(文本/图片), 其他类型直接回复提示
+            if (!isAiRoute(messageType, fileType)) {
+                sendReply(contactId, sessionId, ROBOT_AI_NOT_SUPPORTED_REPLY);
+                return;
+            }
+            // 推送正在输入状态
+            channelContextUtils.sendAiTyping(contactId, sessionId);
+            // 生成回复并发送
+            sendReply(contactId, sessionId, generateReply(sessionId, messageType, fileType,
+                    messageContent, fileName, fileId));
+        } catch (Exception e) {
+            log.error("机器人ai回复失败, contactId: {}, sessionId: {}", contactId, sessionId, e);
+            sendReply(contactId, sessionId, ROBOT_AI_BUSY_REPLY);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    // 是否为需要调用ai的消息类型
+    private boolean isAiRoute(Integer messageType, Integer fileType) {
+        if (MessageTypeEnum.TEXT.getType().equals(messageType)) {
+            return true;
+        }
+        return MessageTypeEnum.FILE.getType().equals(messageType)
+                && FileTypeEnum.IMAGE.getType().equals(fileType);
+    }
+
+    // 生成回复内容
+    private String generateReply(String sessionId, Integer messageType, Integer fileType,
+                                 String messageContent, String fileName, Integer fileId) {
+        // 构建用户消息
+        UserMessage.Builder userBuilder = UserMessage.builder().text(messageContent);
+        // 图片消息, 读取图片作为多模态输入(失败降级为纯文本)
+        if (FileTypeEnum.IMAGE.getType().equals(fileType)) {
+            Media media = loadImageMedia(fileId, fileName);
+            if (media != null) {
+                userBuilder.media(media);
+            }
+        }
+        // 调用ai(带会话记忆)
+        String content = chatClient.prompt().messages(userBuilder.build())
+                .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, sessionId))
+                .call().content();
+        // 空响应兜底
+        if (content == null || content.isBlank()) {
+            return ROBOT_AI_BUSY_REPLY;
+        }
+        // 超长截断
+        if (content.length() > ROBOT_AI_MAX_LENGTH) {
+            content = content.substring(0, ROBOT_AI_MAX_LENGTH);
+        }
+        return content;
+    }
+
+    // 读取图片文件为多模态输入(失败返回null)
+    private Media loadImageMedia(Integer fileId, String fileName) {
+        try {
+            if (fileId == null || fileName == null) {
+                return null;
+            }
+            ChatFile chatFile = chatFileMapper.selectById(fileId);
+            if (chatFile == null) {
+                return null;
+            }
+            // 图片保存路径: 文件目录/messages/{fileId}{后缀}
+            int index = fileName.lastIndexOf(".");
+            String ext = index == -1 ? "" : fileName.substring(index).toLowerCase();
+            String path = appConfigProperties.getFileFolder() + "/" + MESSAGE_FOLDER + "/" + fileId + ext;
+            File file = new File(path);
+            if (!file.exists()) {
+                return null;
+            }
+            byte[] bytes = Files.readAllBytes(file.toPath());
+            // 后缀映射mimeType
+            String mimeType = switch (ext) {
+                case ".jpg", ".jpeg" -> "image/jpeg";
+                case ".gif" -> "image/gif";
+                case ".webp" -> "image/webp";
+                case ".bmp" -> "image/bmp";
+                default -> "image/png";
+            };
+            return Media.builder().mimeType(MimeType.valueOf(mimeType)).data(bytes).build();
+        } catch (Exception e) {
+            log.warn("读取图片失败, fileId: {}", fileId, e);
+            return null;
+        }
+    }
+
+    // 以机器人身份发送回复消息
+    private void sendReply(String contactId, String sessionId, String content) {
+        SendMsgReq sendMsgReq = new SendMsgReq();
+        sendMsgReq.setContactId(contactId);
+        sendMsgReq.setContactType(UserContactTypeEnum.USER.getType());
+        sendMsgReq.setMessageType(MessageTypeEnum.TEXT.getType());
+        sendMsgReq.setMessageContent(content);
+        chatSessionService.sendMessage(sendMsgReq, ROBOT_USER_ID);
+    }
+}
