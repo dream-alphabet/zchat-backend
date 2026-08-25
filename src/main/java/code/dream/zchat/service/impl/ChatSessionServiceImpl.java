@@ -23,7 +23,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
-import org.springframework.context.annotation.Lazy;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -56,8 +56,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private final ChatSessionMapper chatSessionMapper;
     private final ChatMessageMetricsCollector chatMessageMetricsCollector;
     private final RedisUtils redisUtils;
-    @Lazy
-    private final IAiRobotService aiRobotService;
+    private final ObjectProvider<IAiRobotService> aiRobotServiceProvider;
 
     @Override
     public List<ChatSessionRes> getSessionList() {
@@ -307,8 +306,11 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         if (contactTypeEnum == UserContactTypeEnum.USER && ROBOT_USER_ID.equals(contactId)
                 && (messageTypeEnum == MessageTypeEnum.TEXT || messageTypeEnum == MessageTypeEnum.FILE
                         || messageTypeEnum == MessageTypeEnum.VOICE)) {
-            aiRobotService.triggerReply(sessionId, senderUserId, messageType, chatMessage.getFileType(),
-                    messageContent, chatMessage.getFileName(), chatMessage.getFileId());
+            IAiRobotService aiRobotService = aiRobotServiceProvider.getIfAvailable();
+            if (aiRobotService != null) {
+                aiRobotService.triggerReply(sessionId, senderUserId, messageType, chatMessage.getFileType(),
+                        messageContent, chatMessage.getFileName(), chatMessage.getFileId());
+            }
         }
         return res;
     }
