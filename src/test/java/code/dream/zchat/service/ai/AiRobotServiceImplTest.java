@@ -109,6 +109,8 @@ class AiRobotServiceImplTest {
         verify(requestSpec).messages(userCaptor.capture());
         assertThat(userCaptor.getValue().getMedia()).hasSize(1);
         assertThat(userCaptor.getValue().getMedia().get(0).getMimeType().getSubtype()).isEqualTo("png");
+        // 占位文本替换为描述文本, 避免会话记忆里留下无意义内容
+        assertThat(userCaptor.getValue().getText()).isEqualTo("用户发送了一张图片(1.png)");
         // 回复正常发送
         ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
         verify(chatSessionService).sendMessage(captor.capture(), eq(ROBOT_USER_ID));

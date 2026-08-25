@@ -9,6 +9,7 @@ import code.dream.zchat.entity.po.ChatFile;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
 import code.dream.zchat.mapper.ChatFileMapper;
 import code.dream.zchat.service.IChatSessionService;
+import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import lombok.RequiredArgsConstructor;
@@ -56,22 +57,22 @@ public class AiRobotServiceImpl implements IAiRobotService {
         try {
             // 非文本/图片消息不消耗限流配额, 直接回复提示
             if (!isAiRoute(messageType, fileType)) {
-                sendReply(contactId, sessionId, ROBOT_AI_NOT_SUPPORTED_REPLY);
+                sendReply(contactId, ROBOT_AI_NOT_SUPPORTED_REPLY);
                 return;
             }
             // 限流(每分钟最多rateLimit条)
             if (!redisUtils.tryInc(AI_RATE_LIMIT_KEY + contactId, aiRobotProperties.getRateLimit(), 60)) {
-                sendReply(contactId, sessionId, ROBOT_AI_LIMIT_REPLY);
+                sendReply(contactId, ROBOT_AI_LIMIT_REPLY);
                 return;
             }
             // 推送正在输入状态
             channelContextUtils.sendAiTyping(contactId, sessionId);
             // 生成回复并发送
-            sendReply(contactId, sessionId, generateReply(sessionId, messageType, fileType,
+            sendReply(contactId, generateReply(sessionId, fileType,
                     messageContent, fileName, fileId));
         } catch (Exception e) {
             log.error("机器人ai回复失败, contactId: {}, sessionId: {}", contactId, sessionId, e);
-            sendReply(contactId, sessionId, ROBOT_AI_BUSY_REPLY);
+            sendReply(contactId, ROBOT_AI_BUSY_REPLY);
         } finally {
             lock.unlock();
             // 没有等待线程时移除锁, 防止map无限增长
@@ -91,10 +92,17 @@ public class AiRobotServiceImpl implements IAiRobotService {
     }
 
     // 生成回复内容
-    private String generateReply(String sessionId, Integer messageType, Integer fileType,
+    private String generateReply(String sessionId, Integer fileType,
                                  String messageContent, String fileName, Integer fileId) {
+        // 图片消息的占位文本("[图片]")对模型无意义, 换成描述文本, 避免会话记忆里留下无意义内容
+        String promptText = messageContent;
+        if (FileTypeEnum.IMAGE.getType().equals(fileType)) {
+            promptText = StringTools.isEmpty(fileName)
+                    ? "用户发送了一张图片"
+                    : "用户发送了一张图片(" + fileName + ")";
+        }
         // 构建用户消息
-        UserMessage.Builder userBuilder = UserMessage.builder().text(messageContent);
+        UserMessage.Builder userBuilder = UserMessage.builder().text(promptText);
         // 图片消息, 读取图片作为多模态输入(失败降级为纯文本)
         if (FileTypeEnum.IMAGE.getType().equals(fileType)) {
             Media media = loadImageMedia(fileId, fileName);
@@ -152,7 +160,7 @@ public class AiRobotServiceImpl implements IAiRobotService {
     }
 
     // 以机器人身份发送回复消息
-    private void sendReply(String contactId, String sessionId, String content) {
+    private void sendReply(String contactId, String content) {
         SendMsgReq sendMsgReq = new SendMsgReq();
         sendMsgReq.setContactId(contactId);
         sendMsgReq.setContactType(UserContactTypeEnum.USER.getType());
