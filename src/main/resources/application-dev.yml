@@ -11,7 +11,7 @@ redis:
 # ai相关配置(这里使用小米mimo-v2.5, 支持多模态)
 ai:
   base-url: https://api.xiaomimimo.com
-  api-key: your-api-key
+  api-key: ${MIMO_API_KEY}  # 引用系统环境变量
   model: mimo-v2.5
 # 应用相关设置
 app:
