@@ -39,9 +39,9 @@ spring:
       chat:
         options:
           model: ${ai.model}
+          # mimo为OpenAI兼容接口, 使用max-tokens(不同模型请参考对应官方文档)
           max-tokens: 1500
-          max-completion-tokens: 1500
-          # 关闭深度思考
+          # 关闭深度思考(这是参考mimo文档做出的配置，其他模型请参考对应的官方文档)
           extra-body:
             thinking:
               type: disabled
