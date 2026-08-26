@@ -1,0 +1,40 @@
+services:
+    mysql:
+        image: mysql:latest
+        container_name: zchat_mysql
+        ports:
+            - "3306:3306"
+        environment:
+            TZ: Asia/Shanghai
+            MYSQL_ROOT_PASSWORD: root
+        volumes:
+            - ./mysql/data:/var/lib/mysql
+            - ./mysql/logs:/var/log/mysql
+            - ./mysql/conf/my.cnf:/etc/mysql/conf.d/my.cnf
+        privileged: true
+    redis:
+        image: redis:6.2.6
+        command: redis-server --requirepass 239856
+        container_name: zchat_redis
+        ports:
+            - "6379:6379"
+        volumes:
+            - ./redis/data:/data
+            - ./redis/logs:/var/log/redis
+    coturn:
+        image: coturn/coturn
+        container_name: coturn
+        network_mode: host
+        restart: unless-stopped
+        volumes:
+          - ./coturn/turnserver.conf:/etc/turnserver.conf:ro
+    prometheus:
+        image: prom/prometheus:latest
+        container_name: prometheus
+        user: root  # 容器以root权限运行，防止写入权限问题
+        volumes:
+          - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+          - ./prometheus/data:/prometheus  # 持久化存储数据
+        ports:
+          - "9090:9090"
+        restart: unless-stopped

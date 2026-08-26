@@ -1,6 +1,6 @@
 # zchat 后端（Spring Boot）
 
-微信风格的即时通讯服务端
+微信风格的即时通讯服务端，配套 [zchat 前端](https://github.com/dream-alphabet/zchat-front) 使用。
 
 ## 项目简介
 
