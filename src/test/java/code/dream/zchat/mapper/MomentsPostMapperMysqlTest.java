@@ -243,7 +243,7 @@ class MomentsPostMapperMysqlTest {
                     while (System.currentTimeMillis() < deadline) {
                         try (PreparedStatement ps = watcher.prepareStatement(
                                 "select count(*) from performance_schema.data_lock_waits w "
-                                        + "join performance_schema.threads t on t.THREAD_ID = w.THREAD_ID "
+                                        + "join performance_schema.threads t on t.THREAD_ID = w.REQUESTING_THREAD_ID "
                                         + "where t.PROCESSLIST_ID = ?")) {
                             ps.setInt(1, deleterConnectionId.get());
                             try (java.sql.ResultSet rs = ps.executeQuery()) {
