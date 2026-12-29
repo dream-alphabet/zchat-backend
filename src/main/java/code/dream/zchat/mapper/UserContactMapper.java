@@ -30,4 +30,21 @@ public interface UserContactMapper extends BaseMapper<UserContact> {
     List<UserContactRes> searchGroupMember(String groupId, String keywords);
 
     void updateUserContactStatus(String userId, String contactId, int status);
+
+    @Select("select uc.contact_id from user_contact uc "
+            + "join group_info gi on gi.group_id = uc.contact_id "
+            + "where uc.user_id = #{userId} and uc.contact_type = 1 and uc.status = 1 and gi.status = 0")
+    List<String> getActiveGroupIds(String userId);
+
+    /**
+     * 与该用户有关联的用户 id：好友 + 未解散群里的其他成员，用于头像/背景更新定向推送
+     */
+    @Select("select distinct contact_id from user_contact "
+            + "where user_id = #{userId} and contact_type = 0 and status = 1 "
+            + "union "
+            + "select distinct uc2.user_id from user_contact uc1 "
+            + "join user_contact uc2 on uc2.contact_id = uc1.contact_id and uc2.contact_type = 1 and uc2.status = 1 "
+            + "join group_info gi on gi.group_id = uc1.contact_id and gi.status = 0 "
+            + "where uc1.user_id = #{userId} and uc1.contact_type = 1 and uc1.status = 1")
+    List<String> getRelatedUserIds(String userId);
 }

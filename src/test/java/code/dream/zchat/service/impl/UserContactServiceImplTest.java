@@ -1,0 +1,250 @@
+package code.dream.zchat.service.impl;
+
+import code.dream.zchat.entity.enums.UserContactApplyStatusEnum;
+import code.dream.zchat.entity.po.User;
+import code.dream.zchat.entity.po.UserContact;
+import code.dream.zchat.entity.po.UserContactApply;
+import code.dream.zchat.entity.req.contact.HandleApplyReq;
+import code.dream.zchat.entity.req.contact.SendApplyReq;
+import code.dream.zchat.entity.res.contact.ContactApplyRes;
+import code.dream.zchat.entity.res.contact.ContactInfoRes;
+import code.dream.zchat.exception.AppException;
+import code.dream.zchat.mapper.*;
+import code.dream.zchat.service.IChatSessionService;
+import code.dream.zchat.utils.UserContextUtils;
+import code.dream.zchat.websocket.utils.ChannelContextUtils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class UserContactServiceImplTest {
+
+    @Mock
+    UserMapper userMapper;
+    @Mock
+    GroupMapper groupMapper;
+    @Mock
+    UserContactMapper userContactMapper;
+    @Mock
+    UserContactApplyMapper userContactApplyMapper;
+    @Mock
+    ChatSessionMapper chatSessionMapper;
+    @Mock
+    ChatSessionUserMapper chatSessionUserMapper;
+    @Mock
+    ChatMessageMapper chatMessageMapper;
+    @Mock
+    ChannelContextUtils channelContextUtils;
+    @Mock
+    IChatSessionService chatSessionService;
+
+    UserContactServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        // 初始化 MyBatis-Plus lambda 元数据缓存，纯单测环境没有 MyBatis 容器
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(
+                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
+                UserContactApply.class);
+        service = new UserContactServiceImpl(userMapper, groupMapper, userContactMapper, userContactApplyMapper,
+                chatSessionMapper, chatSessionUserMapper, chatMessageMapper, channelContextUtils, chatSessionService);
+    }
+
+    @AfterEach
+    void tearDown() {
+        UserContextUtils.removeUser();
+    }
+
+    private void loginAs(String userId) {
+        User user = new User();
+        user.setUserId(userId);
+        UserContextUtils.setUser(user);
+    }
+
+    // 删除联系人时 contactType 与数据库真实类型不一致，直接拒绝
+    @Test
+    void deleteContactWithMismatchedTypeRejected() {
+        loginAs("U1");
+        UserContact contact = new UserContact();
+        contact.setUserId("U1");
+        contact.setContactId("U2");
+        contact.setContactType(0);
+        contact.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(contact);
+
+        assertThatThrownBy(() -> service.delContact("U2", 1))
+                .isInstanceOf(AppException.class)
+                .hasMessage("联系人类型无效");
+        verifyNoInteractions(chatSessionUserMapper, channelContextUtils);
+    }
+
+    // 删除好友同时清理私聊会话、消息和快照关系，避免重新添加后恢复旧历史
+    @Test
+    void deleteFriendClearsPrivateSessionAndMessages() {
+        loginAs("U1");
+        UserContact contact = new UserContact();
+        contact.setUserId("U1");
+        contact.setContactId("U2");
+        contact.setContactType(0);
+        contact.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(contact);
+
+        service.delContact("U2", 0);
+
+        String sessionId = code.dream.zchat.utils.StringTools.getChatSessionId(new String[]{"U1", "U2"});
+        verify(chatMessageMapper).deleteRecordFileBySessionId(sessionId);
+        verify(chatMessageMapper).deleteBySessionId(sessionId);
+        verify(chatSessionMapper).deleteById(sessionId);
+        verify(chatSessionUserMapper).deleteSessionUser("U1", "U2");
+        verify(chatSessionUserMapper).deleteSessionUser("U2", "U1");
+    }
+
+    // 并发下第二轮条件更新影响 0 行，应报“申请已被处理”，不会重复加好友
+    @Test
+    void handleApplyConcurrentSecondUpdateRejected() {
+        loginAs("U2");
+        UserContactApply apply = new UserContactApply();
+        apply.setApplyId(1);
+        apply.setApplyUserId("U1");
+        apply.setReceiveUserId("U2");
+        apply.setContactType(0);
+        apply.setContactId("U2");
+        apply.setStatus(UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        when(userContactApplyMapper.selectById(1)).thenReturn(apply);
+        when(userContactApplyMapper.update(any())).thenReturn(0);
+
+        HandleApplyReq req = new HandleApplyReq();
+        req.setApplyId(1);
+        req.setStatus(UserContactApplyStatusEnum.AGREE.getStatus());
+
+        assertThatThrownBy(() -> service.handleApply(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("申请已被处理");
+        verifyNoInteractions(chatSessionUserMapper, chatSessionService);
+    }
+
+    // 同意入群申请时群已解散：锁群校验失败，不更新申请也不加联系人
+    @Test
+    void handleGroupApplyAfterDissolveRejected() {
+        loginAs("U2");
+        UserContactApply apply = new UserContactApply();
+        apply.setApplyId(2);
+        apply.setApplyUserId("U1");
+        apply.setReceiveUserId("U2");
+        apply.setContactType(1);
+        apply.setContactId("G1");
+        apply.setStatus(UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        when(userContactApplyMapper.selectById(2)).thenReturn(apply);
+        code.dream.zchat.entity.po.Group group = new code.dream.zchat.entity.po.Group();
+        group.setGroupId("G1");
+        group.setStatus(code.dream.zchat.entity.enums.GroupStatusEnum.DISSOLVE.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        HandleApplyReq req = new HandleApplyReq();
+        req.setApplyId(2);
+        req.setStatus(UserContactApplyStatusEnum.AGREE.getStatus());
+
+        assertThatThrownBy(() -> service.handleApply(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("群聊已解散");
+        verify(userContactApplyMapper, never()).update(any());
+        verifyNoInteractions(chatSessionUserMapper, chatSessionService);
+    }
+
+    // 群主不能通过删除联系人退群，否则群会变成没有群主的孤立群
+    @Test
+    void groupOwnerCannotLeaveByDeletingContact() {
+        loginAs("U1");
+        UserContact contact = new UserContact();
+        contact.setUserId("U1");
+        contact.setContactId("G1");
+        contact.setContactType(1);
+        contact.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(contact);
+        code.dream.zchat.entity.po.Group group = new code.dream.zchat.entity.po.Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U1");
+        group.setStatus(code.dream.zchat.entity.enums.GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectById("G1")).thenReturn(group);
+
+        assertThatThrownBy(() -> service.delContact("G1", 1))
+                .isInstanceOf(AppException.class)
+                .hasMessage("请先解散群聊");
+        verifyNoInteractions(chatSessionUserMapper, channelContextUtils);
+    }
+
+    // 直接加入/申请路径也要锁群行，已解散的群不能再留下申请
+    @Test
+    void sendApplyAfterDissolveRejectedWithLock() {
+        loginAs("U1");
+        code.dream.zchat.entity.po.Group group = new code.dream.zchat.entity.po.Group();
+        group.setGroupId("G1");
+        group.setStatus(code.dream.zchat.entity.enums.GroupStatusEnum.DISSOLVE.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        SendApplyReq req = new SendApplyReq();
+        req.setContactId("G1");
+        req.setApplyInfo("hi");
+
+        assertThatThrownBy(() -> service.sendApply(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("群聊已解散");
+        verify(groupMapper).selectByIdForUpdate("G1");
+        verify(userContactApplyMapper, never()).insert(any(UserContactApply.class));
+    }
+
+    // 按邮箱搜索进入联系人信息时，返回真实 userId 供后续加好友使用
+    @Test
+    void contactInfoResolvesEmailToUserId() {
+        loginAs("U1");
+        User target = new User();
+        target.setUserId("U2");
+        target.setNickname("n");
+        when(userMapper.findByEmailOrUserId("a@b.com")).thenReturn(target);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(null);
+
+        ContactInfoRes res = service.getContactInfo("a@b.com");
+
+        assertThat(res.getContactId()).isEqualTo("U2");
+    }
+
+    // 发送好友申请：推送必须注册到事务提交后，提交前不能推给接收方
+    @Test
+    void sendApplyPushesOnlyAfterCommit() {
+        loginAs("U1");
+        User target = new User();
+        target.setUserId("U2");
+        target.setJoinType(1);
+        when(userMapper.selectById("U2")).thenReturn(target);
+        UserContactApply exist = new UserContactApply();
+        exist.setApplyId(5);
+        exist.setStatus(UserContactApplyStatusEnum.REJECT.getStatus());
+        when(userContactApplyMapper.selectOne(any())).thenReturn(exist);
+        ContactApplyRes res = new ContactApplyRes();
+        when(userContactApplyMapper.getContactApplyById(5)).thenReturn(res);
+        SendApplyReq req = new SendApplyReq();
+        req.setContactId("U2");
+        req.setApplyInfo("hi");
+
+        org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.sendApply(req);
+            verify(channelContextUtils, never()).sendContactApply(any());
+            for (org.springframework.transaction.support.TransactionSynchronization sync :
+                    org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCommit();
+            }
+            verify(channelContextUtils).sendContactApply(res);
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+}

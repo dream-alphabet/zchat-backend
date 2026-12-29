@@ -1,11 +1,19 @@
 package code.dream.zchat.service.impl;
 
 import code.dream.zchat.entity.po.MomentsLike;
+import code.dream.zchat.entity.po.MomentsPost;
+import code.dream.zchat.entity.po.UserContact;
+import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.MomentsLikeMapper;
+import code.dream.zchat.mapper.MomentsPostMapper;
+import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.service.IMomentsLikeService;
+import code.dream.zchat.service.MomentsVisibility;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * <p>
@@ -16,33 +24,44 @@ import org.springframework.stereotype.Service;
  * @since 2026-08-12
  */
 @Service
+@RequiredArgsConstructor
 public class MomentsLikeServiceImpl extends ServiceImpl<MomentsLikeMapper, MomentsLike> implements IMomentsLikeService {
 
+    private final MomentsPostMapper momentsPostMapper;
+    private final UserContactMapper userContactMapper;
+
     @Override
-    public void toggleLike(Integer postId, String userId) {
+    @Transactional
+    public boolean toggleLike(Integer postId, String userId) {
+        // 校验动态存在、未删除，且当前用户与作者是好友（或作者本人）、可见
+        MomentsPost post = momentsPostMapper.selectById(postId);
+        UserContact contact = null;
+        UserContact reverse = null;
+        if (post != null && !userId.equals(post.getUserId())) {
+            contact = userContactMapper.findByUserIdAndContactId(userId, post.getUserId());
+            reverse = userContactMapper.findByUserIdAndContactId(post.getUserId(), userId);
+        }
+        if (!MomentsVisibility.canInteract(post, userId, contact, reverse)) {
+            throw new AppException("动态不存在");
+        }
         LambdaQueryWrapper<MomentsLike> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(MomentsLike::getPostId, postId)
                .eq(MomentsLike::getUserId, userId);
 
-        MomentsLike existing = getOne(wrapper);
-
-        if (existing != null) {
+        if (getOne(wrapper) != null) {
             // 已点赞，取消点赞
             remove(wrapper);
-        } else {
-            // 未点赞，添加点赞
-            MomentsLike like = new MomentsLike();
-            like.setPostId(postId);
-            like.setUserId(userId);
-            save(like);
+            return false;
         }
-    }
-
-    @Override
-    public boolean hasLiked(Integer postId, String userId) {
-        LambdaQueryWrapper<MomentsLike> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(MomentsLike::getPostId, postId)
-               .eq(MomentsLike::getUserId, userId);
-        return count(wrapper) > 0;
+        // 未点赞直接插入，由主键 (post_id, user_id) 兜底并发双击，避免缺失行上的 FOR UPDATE 间隙锁死锁
+        MomentsLike like = new MomentsLike();
+        like.setPostId(postId);
+        like.setUserId(userId);
+        try {
+            save(like);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 并发双击导致重复插入，另一请求已点赞，最终状态仍是已点赞
+        }
+        return true;
     }
 }

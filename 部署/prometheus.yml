@@ -29,6 +29,6 @@ scrape_configs:
   - job_name: "zchat"
     metrics_path: '/actuator/prometheus' # 指标数据请求地址
     static_configs:
-      - targets: ["192.168.200.1:8080"]
+      - targets: ["backend:8080"]
     scrape_interval: 10s # 抓取指标数据间隔
     scrape_timeout: 10s # 抓取指标数据超时时间

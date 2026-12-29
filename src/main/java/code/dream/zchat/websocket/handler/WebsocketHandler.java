@@ -5,11 +5,14 @@ import code.dream.zchat.entity.po.User;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
+import io.netty.util.AttributeKey;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -23,6 +26,8 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 @ChannelHandler.Sharable
 public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketFrame> {
+    private static final AttributeKey<String> TOKEN = AttributeKey.newInstance("token");
+    private static final AttributeKey<Long> TOKEN_CHECK_AT = AttributeKey.newInstance("tokenCheckAt");
     private final ChannelContextUtils channelContextUtils;
     private final RedisUtils redisUtils;
 
@@ -42,8 +47,27 @@ public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketF
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, TextWebSocketFrame textWebSocketFrame) {
         String userId = channelContextUtils.getUserId(ctx.channel());
+        String token = ctx.channel().attr(TOKEN).get();
+        // 握手未完成或 token 已被注销（退出登录），关闭连接
+        if (StringUtils.isEmpty(userId) || !StringUtils.hasText(token)) {
+            closeUnauthorized(ctx);
+            return;
+        }
         String message = textWebSocketFrame.text();
-        log.info("接收用户id为{}的消息: {}", userId, message);
+        boolean heartbeat = "heartbeat".equals(message);
+        // 心跳不打印；token 校验对心跳降为每 30 秒一次，减少 Redis 查询
+        long now = System.currentTimeMillis();
+        Long lastCheck = ctx.channel().attr(TOKEN_CHECK_AT).get();
+        if (!heartbeat || lastCheck == null || now - lastCheck > 30_000L) {
+            if (StringTools.isEmpty(redisUtils.getUserInfo(token))) {
+                closeUnauthorized(ctx);
+                return;
+            }
+            ctx.channel().attr(TOKEN_CHECK_AT).set(now);
+        }
+        if (!heartbeat) {
+            log.debug("接收用户id为{}的消息: {}", userId, message);
+        }
         // 保存心跳，只要用户发送消息
         redisUtils.saveHeartbeat(userId);
     }
@@ -58,37 +82,35 @@ public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketF
             // 检查token是否为空
             if (!StringUtils.hasText(token)) {
                 log.info("获取token失败，关闭连接");
-                ctx.channel().close();
+                closeUnauthorized(ctx);
                 return;
             }
             // 检查token是否有效
             String userInfo = redisUtils.getUserInfo(token);
             if (StringTools.isEmpty(userInfo)) {
                 log.info("获取用户信息失败，关闭连接");
-                ctx.channel().close();
+                closeUnauthorized(ctx);
                 return;
             }
             // 解析userInfo
             User user = JSONUtil.toBean(userInfo, User.class);
+            ctx.channel().attr(TOKEN).set(token);
             channelContextUtils.addChannel(ctx.channel(), user.getUserId());
         }
     }
 
+    // 登录态失效时用明确关闭码通知客户端停止重连
+    private void closeUnauthorized(ChannelHandlerContext ctx) {
+        ctx.channel().writeAndFlush(new CloseWebSocketFrame(4001, "unauthorized"))
+                .addListener(ChannelFutureListener.CLOSE);
+    }
+
     // 从uri中提取token
     private String getToken(String uri) {
-        // 检查uri是否为空或不包含查询参数
-        if (!StringUtils.hasText(uri) || !uri.contains("?")) {
+        if (!StringUtils.hasText(uri)) {
             return null;
         }
-        // 检查查询参数是否符合预期格式
-        String[] queryParams = uri.split("\\?");
-        if (queryParams.length != 2) {
-            return null;
-        }
-        String[] params = queryParams[1].split("=");
-        if (params.length != 2) {
-            return null;
-        }
-        return params[1];
+        java.util.List<String> tokens = new io.netty.handler.codec.http.QueryStringDecoder(uri).parameters().get("token");
+        return tokens == null || tokens.isEmpty() ? null : tokens.get(0);
     }
 }

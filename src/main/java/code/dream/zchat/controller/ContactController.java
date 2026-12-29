@@ -60,9 +60,9 @@ public class ContactController {
         return Result.success(result);
     }
 
-    @GetMapping("/apply/handle")
+    @PostMapping("/apply/handle")
     @Operation(summary = "处理联系人申请")
-    public Result<String> handleApply(@Valid HandleApplyReq handleApplyReq) {
+    public Result<String> handleApply(@Valid @RequestBody HandleApplyReq handleApplyReq) {
         userContactService.handleApply(handleApplyReq);
         return Result.success("处理成功");
     }
@@ -83,7 +83,7 @@ public class ContactController {
         return Result.success(result);
     }
 
-    @GetMapping("/delete")
+    @PostMapping("/delete")
     @Operation(summary = "删除联系人")
     public Result<String> delContact(
             @NotNull @Schema(description = "联系人id") @RequestParam String contactId,
@@ -95,7 +95,7 @@ public class ContactController {
 
     @PostMapping("/updateSetting")
     @Operation(summary = "更新联系人设置")
-    public Result<String> updateContactSetting(@RequestBody UpdateContactSettingReq updateContactSettingReq) {
+    public Result<String> updateContactSetting(@Valid @RequestBody UpdateContactSettingReq updateContactSettingReq) {
         userContactService.updateSetting(updateContactSettingReq);
         return Result.success("success");
     }

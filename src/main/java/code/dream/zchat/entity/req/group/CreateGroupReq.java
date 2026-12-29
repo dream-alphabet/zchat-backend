@@ -2,6 +2,7 @@ package code.dream.zchat.entity.req.group;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -11,8 +12,10 @@ import org.springframework.web.multipart.MultipartFile;
 @Data
 public class CreateGroupReq {
     @NotBlank
+    @Size(max = 50)
     @Schema(description = "群名称")
     private String groupName;
+    @Size(max = 500)
     @Schema(description = "群公告", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private String groupNotice;
     @Schema(description = "群封面", requiredMode = Schema.RequiredMode.NOT_REQUIRED)

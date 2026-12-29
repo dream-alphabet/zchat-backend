@@ -16,7 +16,9 @@ import code.dream.zchat.websocket.entity.*;
 import io.netty.channel.Channel;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.DefaultChannelGroup;
+import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.util.AttributeKey;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import lombok.RequiredArgsConstructor;
@@ -24,7 +26,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -47,6 +48,26 @@ public class ChannelContextUtils {
      * 群id与channelGroup的映射关系
      */
     private static final ConcurrentHashMap<String, ChannelGroup> GROUP_CHANNELS = new ConcurrentHashMap<>();
+    // 同一用户的连接替换/心跳清理串行化，避免旧连接清理删掉新连接心跳或写错下线时间；分段锁避免锁表随历史用户数增长
+    private static final int LOCK_STRIPES = 64;
+    private final Object[] USER_LOCKS = new Object[LOCK_STRIPES];
+    {
+        for (int i = 0; i < USER_LOCKS.length; i++) {
+            USER_LOCKS[i] = new Object();
+        }
+    }
+    // 握手后的群加载/未读统计放到有界线程池，避免数据库查询阻塞 Netty IO 线程
+    private static final java.util.concurrent.ExecutorService INIT_EXECUTOR =
+            new java.util.concurrent.ThreadPoolExecutor(
+                    2, 4, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(200),
+                    r -> {
+                        Thread t = new Thread(r, "ws-init");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    // 队列满时直接拒绝，由 addChannel 关闭连接让客户端重连，禁止在 Netty IO 线程跑 DB 初始化
+                    new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
 
     private final RedisUtils redisUtils;
     private final UserMapper userMapper;
@@ -62,48 +83,97 @@ public class ChannelContextUtils {
      * @param channel 连接
      * @param userId  用户id
      */
+    private Object userLock(String userId) {
+        return USER_LOCKS[(userId.hashCode() & 0x7fffffff) % LOCK_STRIPES];
+    }
+
     public void addChannel(Channel channel, String userId) {
         // 设置连接的用户id
         channel.attr(USER_ID).set(userId);
-        // 将用户id与channel的映射关系存入map中
-        USER_CHANNELS.put(userId, channel);
-        // 查询用户加入的群聊
-        List<UserContactRes> userContactList = userContactMapper.getUserContactList(userId, UserContactTypeEnum.GROUP.getType());
-        // 用户加入的群聊
-        List<String> groupIds = new ArrayList<>();
-        for (UserContactRes userContactRes : userContactList) {
-            String groupId = userContactRes.getContactId();
-            groupIds.add(groupId);
-            // 将用户加入群聊(ChannelGroup)
-            addToGroup(userId, groupId);
+        // 将用户id与channel的映射关系存入map中（同一用户重连时关闭旧连接，避免旧连接关闭时误删新连接）
+        Channel oldChannel;
+        synchronized (userLock(userId)) {
+            oldChannel = USER_CHANNELS.put(userId, channel);
         }
-        // 保存心跳
-        redisUtils.saveHeartbeat(userId);
-        // 更新用户最后一次登录时间
-        User updateUser = new User();
-        updateUser.setUserId(userId);
-        updateUser.setLastLoginTime(System.currentTimeMillis());
-        userMapper.updateById(updateUser);
-        // 发送ws初始化数据(离线消息)
-        User user = userMapper.selectById(userId);
-        // 获取用户最后一次下线时间
-        Long lastOffTime = user.getLastOffTime();
-        // 查询未读消息数量
-        List<UnreadCountDO> unreadCountList = chatMessageMapper.getUnreadCount(userId, groupIds, lastOffTime);
-        // 获取未读联系人申请数量
-        Integer applyUnreadCount = userContactApplyMapper.getUnreadCount(userId, lastOffTime);
-        unreadCountList.add(new UnreadCountDO(UnreadTypeEnum.CONTACT_APPLY.getType(), applyUnreadCount));
-        // 获取未读朋友圈动态数量（好友列表）
-        List<String> friendIds = userContactMapper.getUserContactList(userId, UserContactTypeEnum.USER.getType())
-                .stream()
-                .map(UserContactRes::getContactId)
-                .toList();
-        int momentsUnreadCount = momentsPostMapper.getUnreadCount(friendIds, userId, lastOffTime);
-        unreadCountList.add(new UnreadCountDO(UnreadTypeEnum.SHARE.getType(), momentsUnreadCount));
-        // 封装消息，发送到客户端更新消息未读数量
-        ServerMsg msg = new ServerMsg(ServerMsgTypeEnum.UNREAD_COUNT.getType(), unreadCountList);
-        sendToClient(msg, UserContactTypeEnum.USER.getType(), userId);
-        log.info("用户id: {}连接成功", userId);
+        if (oldChannel != null && oldChannel != channel && oldChannel.isActive()) {
+            oldChannel.close();
+        }
+        // 群加载、最后登录时间、未读统计涉及多次 DB/Redis 查询，异步执行
+        try {
+            INIT_EXECUTOR.execute(() -> initChannel(userId, channel));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            log.warn("WebSocket 初始化队列已满，关闭本次连接等待客户端重连, userId: {}", userId);
+            channel.close();
+        }
+    }
+
+    // 当前连接是否仍是该用户的有效连接（防止异步初始化在断线后继续写状态）
+    private boolean isCurrentChannel(String userId, Channel channel) {
+        return channel.isActive() && USER_CHANNELS.get(userId) == channel;
+    }
+
+    private void cleanupHeartbeatAfterEarlyExit(String userId) {
+        // 仅当没有新连接接管时才清理心跳，避免清掉重连新连接的在线状态
+        synchronized (userLock(userId)) {
+            if (USER_CHANNELS.get(userId) == null) {
+                redisUtils.removeHeartbeat(userId);
+            }
+        }
+    }
+
+    // 异步初始化：加载群推送组、保存心跳、推送未读数量
+    private void initChannel(String userId, Channel channel) {
+        if (!isCurrentChannel(userId, channel)) {
+            return;
+        }
+        try {
+            // 查询用户加入且仍正常的群聊，避免已解散群在重连时重新创建推送组
+            List<String> groupIds = userContactMapper.getActiveGroupIds(userId);
+            if (!isCurrentChannel(userId, channel)) {
+                return;
+            }
+            for (String groupId : groupIds) {
+                addToGroup(userId, groupId);
+            }
+            if (!isCurrentChannel(userId, channel)) {
+                return;
+            }
+            // 保存心跳；若期间连接已被替换/关闭，后面的复查会清掉心跳
+            redisUtils.saveHeartbeat(userId);
+            if (!isCurrentChannel(userId, channel)) {
+                cleanupHeartbeatAfterEarlyExit(userId);
+                return;
+            }
+            // 更新用户最后一次登录时间
+            User updateUser = new User();
+            updateUser.setUserId(userId);
+            updateUser.setLastLoginTime(System.currentTimeMillis());
+            userMapper.updateById(updateUser);
+            // 发送ws初始化数据(离线消息)
+            User user = userMapper.selectById(userId);
+            if (user == null || !isCurrentChannel(userId, channel)) {
+                return;
+            }
+            // 获取用户最后一次下线时间（新用户为空时按 0 处理，否则 SQL 中 x > NULL 永远不成立）
+            Long lastOffTime = user.getLastOffTime() == null ? 0L : user.getLastOffTime();
+            // 查询未读消息数量
+            List<UnreadCountDO> unreadCountList = chatMessageMapper.getUnreadCount(userId, lastOffTime);
+            // 获取未读联系人申请数量
+            Integer applyUnreadCount = userContactApplyMapper.getUnreadCount(userId, lastOffTime);
+            unreadCountList.add(new UnreadCountDO(UnreadTypeEnum.CONTACT_APPLY.getType(), applyUnreadCount));
+            // 获取未读朋友圈动态数量（好友过滤在 SQL 内完成）
+            int momentsUnreadCount = momentsPostMapper.getUnreadCount(userId, lastOffTime);
+            unreadCountList.add(new UnreadCountDO(UnreadTypeEnum.SHARE.getType(), momentsUnreadCount));
+            if (!isCurrentChannel(userId, channel)) {
+                return;
+            }
+            // 封装消息，发送到客户端更新消息未读数量
+            ServerMsg msg = new ServerMsg(ServerMsgTypeEnum.UNREAD_COUNT.getType(), unreadCountList);
+            sendToClient(msg, UserContactTypeEnum.USER.getType(), userId);
+            log.info("用户id: {}连接成功", userId);
+        } catch (Exception e) {
+            log.error("初始化用户连接失败, userId: {}", userId, e);
+        }
     }
 
     /**
@@ -113,16 +183,47 @@ public class ChannelContextUtils {
      * @param groupId 群聊id
      */
     public void addToGroup(String userId, String groupId) {
-        // 获取ChannelGroup
-        ChannelGroup channelGroup = GROUP_CHANNELS.get(groupId);
-        if (channelGroup == null) {
-            channelGroup = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
-            GROUP_CHANNELS.put(groupId, channelGroup);
-        }
         Channel channel = USER_CHANNELS.get(userId);
-        // 将用户的channel加入ChannelGroup
-        if (channel != null) {
+        if (channel == null) {
+            return;
+        }
+        // 在同一 key 的原子 compute 内创建组并添加 channel，避免与空组清理并发互删
+        GROUP_CHANNELS.compute(groupId, (k, existing) -> {
+            ChannelGroup channelGroup = existing != null
+                    ? existing : new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
             channelGroup.add(channel);
+            return channelGroup;
+        });
+    }
+
+    /**
+     * 将用户从群聊推送组中移除
+     * @param userId  用户id
+     * @param groupId 群聊id
+     */
+    public void removeFromGroup(String userId, String groupId) {
+        Channel channel = USER_CHANNELS.get(userId);
+        if (channel == null) {
+            return;
+        }
+        GROUP_CHANNELS.computeIfPresent(groupId, (k, channelGroup) -> {
+            channelGroup.remove(channel);
+            return channelGroup.isEmpty() ? null : channelGroup;
+        });
+    }
+
+    /**
+     * 退出登录：关闭该用户当前连接并删除心跳，撤销推送通道
+     */
+    public void logout(String userId) {
+        synchronized (userLock(userId)) {
+            Channel channel = USER_CHANNELS.get(userId);
+            if (channel != null) {
+                // 明确告知客户端登录态失效，前端收到 4001 后停止重连并回登录页
+                channel.writeAndFlush(new CloseWebSocketFrame(4001, "logout"))
+                        .addListener(ChannelFutureListener.CLOSE);
+            }
+            redisUtils.removeHeartbeat(userId);
         }
     }
 
@@ -146,19 +247,38 @@ public class ChannelContextUtils {
         if (!StringUtils.hasText(userId)) {
             return;
         }
-        // 将用户id与channel的映射关系从map中移除
-        Channel removed = USER_CHANNELS.remove(userId);
-        if (removed == null) {
+        boolean offline;
+        synchronized (userLock(userId)) {
+            // 将用户id与channel的映射关系从map中移除（仅当仍是当前连接时才移除，避免误删新连接）
+            boolean removed = USER_CHANNELS.remove(userId, channel);
+            if (!removed) {
+                return;
+            }
+            // 已有新连接接管时，旧连接的清理逻辑不能影响新连接的心跳和下线时间
+            offline = USER_CHANNELS.get(userId) == null;
+            if (offline) {
+                // 心跳删除留在锁内，避免与重连连接的保存/清理交错留下脏心跳
+                log.info("删除心跳: {}", userId);
+                redisUtils.removeHeartbeat(userId);
+            }
+        }
+        // 数据库更新放在锁外，避免慢查询阻塞同段其他用户
+        if (offline) {
+            User update = new User();
+            update.setUserId(userId);
+            update.setLastOffTime(System.currentTimeMillis());
+            userMapper.updateById(update);
+        }
+        // 从群推送组移除当前连接，并原子删除已空的群组映射
+        for (String groupId : GROUP_CHANNELS.keySet()) {
+            GROUP_CHANNELS.computeIfPresent(groupId, (k, group) -> {
+                group.remove(channel);
+                return group.isEmpty() ? null : group;
+            });
+        }
+        if (!offline) {
             return;
         }
-        log.info("删除心跳: {}", userId);
-        // 删除心跳
-        redisUtils.removeHeartbeat(userId);
-        // 更新用户下线时间
-        User update = new User();
-        update.setUserId(userId);
-        update.setLastOffTime(System.currentTimeMillis());
-        userMapper.updateById(update);
         // 检查用户是否正在音视频通话
         String data = redisUtils.rtcUnlock(userId);
         if (!StringTools.isEmpty(data)) {
@@ -174,7 +294,7 @@ public class ChannelContextUtils {
                 rtcStartTimeData.set("duration", System.currentTimeMillis() - startTime);
                 // 连接异常断开，记为异常挂断
                 rtcStartTimeData.set("status", CallStatusEnum.ABNORMAL.getStatus());
-                chatMessageMapper.updateMessageData(rtcStartTimeData.getLong("messageId"), rtcStartTimeData.toString());
+                chatMessageMapper.updateMessageDataInSession(rtcStartTimeData.getLong("messageId"), sessionId, rtcStartTimeData.toString());
             }
         }
     }
@@ -237,6 +357,29 @@ public class ChannelContextUtils {
         }
     }
 
+    // 只通知与该用户有关系的在线客户端（好友 + 同群成员）刷新头像/背景缓存
+    public void broadcastProfileUpdate(String userId) {
+        List<String> relatedUserIds = userContactMapper.getRelatedUserIds(userId);
+        if (relatedUserIds == null || relatedUserIds.isEmpty()) {
+            return;
+        }
+        JSONObject data = new JSONObject();
+        data.set("userId", userId);
+        ServerMsg msg = new ServerMsg(ServerMsgTypeEnum.PROFILE_UPDATE.getType(), data);
+        for (String relatedUserId : relatedUserIds) {
+            sendToClient(msg, UserContactTypeEnum.USER.getType(), relatedUserId);
+        }
+    }
+
+    // 联系人/群聊被删除或退出，通知客户端清理本地联系人、会话和未读
+    public void sendDeleteContact(String userId, String contactId, Integer contactType) {
+        JSONObject data = new JSONObject();
+        data.set("contactId", contactId);
+        data.set("contactType", contactType);
+        sendToClient(new ServerMsg(ServerMsgTypeEnum.DELETE_CONTACT.getType(), data),
+                UserContactTypeEnum.USER.getType(), userId);
+    }
+
     // 撤回消息
     public void recallMessage(ChatMessageRes chatMessage) {
         ServerMsg serverMsg = new ServerMsg(ServerMsgTypeEnum.RECALL_MESSAGE.getType(), chatMessage);
@@ -260,7 +403,7 @@ public class ChannelContextUtils {
         JSONObject data = new JSONObject();
         data.set("groupId", groupId);
         data.set("sessionId", sessionId);
-        data.set("groupName", groupName);
+        data.set("groupName", groupName == null ? "" : groupName);
         data.set("messageList", messageList);
         ServerMsg serverMsg = new ServerMsg(ServerMsgTypeEnum.UPDATE_GROUP.getType(), data);
         // 通知群成员

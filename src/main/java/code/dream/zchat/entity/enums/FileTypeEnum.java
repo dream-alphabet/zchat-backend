@@ -30,7 +30,8 @@ public enum FileTypeEnum {
         if (index == -1) {
             return FILE;
         }
-        final String ext = filename.substring(index + 1);
+        // 扩展名统一转小写，兼容 IMG_001.JPG 这类大写后缀
+        final String ext = filename.substring(index + 1).toLowerCase();
         if (SUPPORTED_IMAGE_FORMATS.contains(ext)) {
             return IMAGE;
         } else if (SUPPORTED_VIDEO_FORMATS.contains(ext)) {

@@ -1,0 +1,106 @@
+package code.dream.zchat.websocket.utils;
+
+import code.dream.zchat.mapper.ChatMessageMapper;
+import code.dream.zchat.mapper.ChatSessionUserMapper;
+import code.dream.zchat.mapper.MomentsPostMapper;
+import code.dream.zchat.mapper.UserContactApplyMapper;
+import code.dream.zchat.mapper.UserContactMapper;
+import code.dream.zchat.mapper.UserMapper;
+import code.dream.zchat.utils.RedisUtils;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class ChannelContextUtilsTest {
+
+    @Mock
+    RedisUtils redisUtils;
+    @Mock
+    UserMapper userMapper;
+    @Mock
+    UserContactMapper userContactMapper;
+    @Mock
+    ChatSessionUserMapper chatSessionUserMapper;
+    @Mock
+    ChatMessageMapper chatMessageMapper;
+    @Mock
+    UserContactApplyMapper userContactApplyMapper;
+    @Mock
+    MomentsPostMapper momentsPostMapper;
+
+    ChannelContextUtils utils;
+
+    @BeforeEach
+    void setUp() {
+        when(userContactMapper.getActiveGroupIds(anyString())).thenReturn(List.of());
+        utils = new ChannelContextUtils(redisUtils, userMapper, userContactMapper, chatSessionUserMapper,
+                chatMessageMapper, userContactApplyMapper, momentsPostMapper);
+    }
+
+    // 新连接替换旧连接后，旧连接关闭时不得删除新连接的心跳
+    @Test
+    void oldChannelCloseKeepsNewChannelHeartbeat() {
+        EmbeddedChannel oldChannel = new EmbeddedChannel();
+        EmbeddedChannel newChannel = new EmbeddedChannel();
+        utils.addChannel(oldChannel, "U1");
+        utils.addChannel(newChannel, "U1");
+
+        utils.removeChannel(oldChannel);
+
+        verify(redisUtils, never()).removeHeartbeat("U1");
+        newChannel.finishAndReleaseAll();
+        oldChannel.finishAndReleaseAll();
+    }
+
+    // 当前连接关闭时删除心跳并清理通话锁
+    @Test
+    void currentChannelCloseRemovesHeartbeat() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        utils.addChannel(channel, "U2");
+
+        utils.removeChannel(channel);
+
+        // 异步 initChannel 可能在 removeChannel 之后补存并清理一次心跳，这里只要求至少清理过一次
+        verify(redisUtils, atLeastOnce()).removeHeartbeat("U2");
+        channel.finishAndReleaseAll();
+    }
+
+    // 头像/背景更新只推给与该用户有关系（好友/同群）的在线用户
+    @Test
+    void profileUpdateOnlySentToRelatedOnlineUsers() {
+        EmbeddedChannel friend = new EmbeddedChannel();
+        EmbeddedChannel stranger = new EmbeddedChannel();
+        utils.addChannel(friend, "U2");
+        utils.addChannel(stranger, "U3");
+        when(userContactMapper.getRelatedUserIds("U1")).thenReturn(List.of("U2"));
+
+        utils.broadcastProfileUpdate("U1");
+
+        Object sent = friend.readOutbound();
+        assertThat(sent instanceof TextWebSocketFrame).isTrue();
+        if (sent instanceof TextWebSocketFrame frame) {
+            assertThat(frame.text()).contains("\"userId\":\"U1\"");
+        }
+        Object strangerSent = stranger.readOutbound();
+        assertThat(strangerSent).isNull();
+        friend.finishAndReleaseAll();
+        stranger.finishAndReleaseAll();
+    }
+}

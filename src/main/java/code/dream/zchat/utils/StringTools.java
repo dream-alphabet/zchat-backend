@@ -1,10 +1,10 @@
 package code.dream.zchat.utils;
 
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
-import org.apache.commons.lang3.RandomStringUtils;
 import org.springframework.util.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.Arrays;
 
 import static code.dream.zchat.constants.Constants.GROUP_ID_LENGTH;
@@ -23,8 +23,16 @@ public class StringTools {
      * @param prefix 前缀
      * @return id
      */
+    // 用户/群 id 会被二维码、搜索和推送引用，用密码学随机源避免可预测
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
     public static String generateID(String prefix, int length) {
-        return prefix + RandomStringUtils.randomNumeric(length);
+        StringBuilder sb = new StringBuilder(prefix.length() + length);
+        sb.append(prefix);
+        for (int i = 0; i < length; i++) {
+            sb.append(SECURE_RANDOM.nextInt(10));
+        }
+        return sb.toString();
     }
 
     /**

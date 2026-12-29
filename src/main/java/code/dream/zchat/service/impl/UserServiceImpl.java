@@ -15,6 +15,7 @@ import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
+import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -26,6 +27,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.util.UUID;
 
 import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
+import static code.dream.zchat.constants.Constants.LOGIN_LOCK_KEY;
 
 /**
  * <p>
@@ -41,6 +43,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     private final RedisUtils redisUtils;
     private final AppConfigProperties appConfigProperties;
     private final IUserContactService userContactService;
+    private final ChannelContextUtils channelContextUtils;
 
     @Override
     @Transactional
@@ -60,12 +63,31 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             throw new AppException("昵称已存在");
         }
         User user = new User();
-        user.setUserId(StringTools.getUserId());
         user.setEmail(email);
         user.setNickname(nickname);
-        user.setPassword(StringTools.md5(registerReq.getPassword()));
+        user.setPassword(cn.hutool.crypto.digest.BCrypt.hashpw(registerReq.getPassword()));
         user.setCreateTime(System.currentTimeMillis());
-        save(user);
+        // 随机ID可能碰撞，撞主键时重试
+        boolean saved = false;
+        for (int attempt = 0; attempt < 3 && !saved; attempt++) {
+            user.setUserId(StringTools.getUserId());
+            try {
+                save(user);
+                saved = true;
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                // 区分业务唯一键冲突（并发注册同邮箱/昵称）和 userId 主键碰撞
+                String cause = String.valueOf(e.getMostSpecificCause().getMessage());
+                if (cause.contains("user.email")) {
+                    throw new AppException("邮箱已使用");
+                }
+                if (cause.contains("user.nickname")) {
+                    throw new AppException("昵称已存在");
+                }
+                if (attempt == 2) {
+                    throw new AppException("注册失败，请重试");
+                }
+            }
+        }
         // 添加机器人好友
         userContactService.addRobotContact(user.getUserId());
     }
@@ -78,19 +100,37 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         queryWrapper.eq(User::getEmail, email);
         User user = getOne(queryWrapper);
         if (user == null) {
-            throw new AppException("用户不存在, 请先注册");
-        }
-        // 密码错误
-        if (!StringTools.md5(loginReq.getPassword()).equals(user.getPassword())) {
+            // 与密码错误使用同一文案，避免枚举已注册邮箱
             throw new AppException("邮箱或密码错误");
+        }
+        // 密码错误（兼容历史 MD5 密码，登录成功后升级为 BCrypt）
+        String rawPassword = loginReq.getPassword();
+        String storedPassword = user.getPassword();
+        if (storedPassword != null && storedPassword.startsWith("$2")) {
+            if (!cn.hutool.crypto.digest.BCrypt.checkpw(rawPassword, storedPassword)) {
+                throw new AppException("邮箱或密码错误");
+            }
+        } else {
+            if (!StringTools.md5(rawPassword).equals(storedPassword)) {
+                throw new AppException("邮箱或密码错误");
+            }
+            LambdaUpdateWrapper<User> upgradeWrapper = new LambdaUpdateWrapper<>();
+            upgradeWrapper.set(User::getPassword, cn.hutool.crypto.digest.BCrypt.hashpw(rawPassword));
+            upgradeWrapper.eq(User::getUserId, user.getUserId());
+            update(upgradeWrapper);
         }
         // 查询redis中的心跳信息，判断是否已经在别处登录
         String heartbeat = redisUtils.getHeartbeat(user.getUserId());
         if (heartbeat != null) {
             throw new AppException("该账号已在别处登录");
         }
-        // 删除上一次登录的token
+        // 并发登录保护：同一账号短时间只允许一个登录请求继续（防止产生多个都有效的token）
+        if (!redisUtils.trySet(LOGIN_LOCK_KEY + user.getUserId(), "1", 5)) {
+            throw new AppException("该账号已在别处登录");
+        }
+        // 删除上一次登录的token，并关闭旧设备残留的 WebSocket 连接
         redisUtils.removeUserToken(user.getUserId());
+        channelContextUtils.logout(user.getUserId());
         // 生成token并存入redis
         String token = UUID.randomUUID().toString();
         redisUtils.refreshToken(user, token);
@@ -106,6 +146,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         String userId = UserContextUtils.getUser().getUserId();
         // 保存头像到本地
         FileTools.saveAvatar(avatar, userId, appConfigProperties.getFileFolder() + "/" + AVATAR_FOLDER);
+        channelContextUtils.broadcastProfileUpdate(userId);
     }
 
     @Override
@@ -114,6 +155,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         Integer gender = updateUserInfoReq.getGender();
         String personDesc = updateUserInfoReq.getPersonDesc();
         Integer joinType = updateUserInfoReq.getJoinType();
+        if (gender == null && personDesc == null && joinType == null) {
+            throw new AppException("没有需要更新的内容");
+        }
         // 校验性别
         if (gender != null && gender != 0 && gender != 1) {
             throw new AppException("性别无效");

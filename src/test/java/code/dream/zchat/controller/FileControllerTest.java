@@ -1,0 +1,99 @@
+package code.dream.zchat.controller;
+
+import code.dream.zchat.config.AppConfigProperties;
+import code.dream.zchat.entity.enums.ContactPermissionEnum;
+import code.dream.zchat.entity.enums.UserContactStatusEnum;
+import code.dream.zchat.entity.po.UserContact;
+import code.dream.zchat.mapper.ChatMessageMapper;
+import code.dream.zchat.mapper.MomentsPostMapper;
+import code.dream.zchat.mapper.UserContactMapper;
+import code.dream.zchat.utils.RedisUtils;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class FileControllerTest {
+
+    @Mock
+    RedisUtils redisUtils;
+    @Mock
+    ChatMessageMapper chatMessageMapper;
+    @Mock
+    MomentsPostMapper momentsPostMapper;
+    @Mock
+    UserContactMapper userContactMapper;
+    @Mock
+    AppConfigProperties appConfigProperties;
+
+    FileController controller;
+
+    @BeforeEach
+    void setUp() {
+        controller = new FileController(redisUtils, chatMessageMapper,
+                momentsPostMapper, userContactMapper, appConfigProperties);
+    }
+
+    // 头像登录即可访问；消息文件只允许会话参与者访问
+    @Test
+    void messageFileRequiresSessionMember() {
+        assertThat(controller.canAccess("avatar", "U1.jpg", "U1")).isTrue();
+        when(chatMessageMapper.countDirectFileAccess(10, "U1")).thenReturn(1);
+        when(chatMessageMapper.countDirectFileAccess(10, "U2")).thenReturn(0);
+        when(chatMessageMapper.countSnapshotFileAccess(10, "U2")).thenReturn(0);
+        assertThat(controller.canAccess("messages", "10.jpg", "U1")).isTrue();
+        assertThat(controller.canAccess("messages", "10", "U1")).isTrue();
+        assertThat(controller.canAccess("messages", "10.jpg", "U2")).isFalse();
+        // 路径穿越/未知目录拒绝
+        assertThat(controller.canAccess("messages", "../avatar/U1.jpg", "U1")).isFalse();
+        assertThat(controller.canAccess("secret", "1.txt", "U1")).isFalse();
+    }
+
+    // 直接文件消息不可访问时，再查已校验聊天记录快照里的文件
+    @Test
+    void snapshotFileRequiresVerifiedMarkerAndSessionMember() {
+        when(chatMessageMapper.countDirectFileAccess(11, "U2")).thenReturn(0);
+        when(chatMessageMapper.countSnapshotFileAccess(11, "U2")).thenReturn(1);
+
+        assertThat(controller.canAccess("messages", "11.jpg", "U2")).isTrue();
+    }
+
+    // 朋友圈媒体通过单条 SQL 判权：非好友拒绝、作者可见
+    @Test
+    void momentsMediaRequiresFriendAndVisibility() {
+        when(momentsPostMapper.countAccessibleMomentsFile(20, "U9")).thenReturn(0);
+        when(momentsPostMapper.countAccessibleMomentsFile(20, "U1")).thenReturn(1);
+
+        assertThat(controller.canAccess("moments", "20.jpg", "U9")).isFalse();
+        assertThat(controller.canAccess("moments", "20.jpg", "U1")).isTrue();
+    }
+
+    // 朋友圈背景仅本人和好友可访问，对方设置仅聊天后不可访问
+    @Test
+    void momentsBackgroundRequiresFriend() {
+        UserContact friend = new UserContact();
+        friend.setUserId("U2");
+        friend.setContactId("U1");
+        friend.setContactType(0);
+        friend.setStatus(UserContactStatusEnum.FRIEND.getStatus());
+        UserContact reverse = new UserContact();
+        reverse.setUserId("U1");
+        reverse.setContactId("U2");
+        reverse.setContactType(0);
+        reverse.setStatus(UserContactStatusEnum.FRIEND.getStatus());
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(friend);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(reverse);
+
+        assertThat(controller.canAccess("moments_background", "U1.jpg", "U1")).isTrue();
+        assertThat(controller.canAccess("moments_background", "U1.jpg", "U2")).isTrue();
+        when(userContactMapper.findByUserIdAndContactId("U3", "U1")).thenReturn(null);
+        assertThat(controller.canAccess("moments_background", "U1.jpg", "U3")).isFalse();
+        reverse.setPermission(ContactPermissionEnum.ONLY_CHAT.getPermission());
+        assertThat(controller.canAccess("moments_background", "U1.jpg", "U2")).isFalse();
+    }
+}

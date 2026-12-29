@@ -27,9 +27,6 @@ public class MomentsTimelineRes {
     @Schema(description = "可见类型")
     private Integer visibleType;
 
-    @Schema(description = "可见用户列表JSON")
-    private String visibleUsers;
-
     @Schema(description = "发布时间")
     private LocalDateTime createTime;
 
@@ -42,8 +39,14 @@ public class MomentsTimelineRes {
     @Schema(description = "点赞用户列表")
     private List<MomentsLikeRes> likeList;
 
+    @Schema(description = "点赞总数")
+    private Long likeCount;
+
     @Schema(description = "评论列表")
     private List<MomentsCommentRes> commentList;
+
+    @Schema(description = "评论总数")
+    private Long commentCount;
 
     @Data
     @Schema(description = "媒体资源")

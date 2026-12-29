@@ -25,14 +25,12 @@ public class ChatMessageMetricsCollector {
      * 记录聊天消息发送次数
      */
     public void recordChatMessage(ChatMessage chatMessage) {
-        String key = String.format("%s_%s_%s_%s", chatMessage.getSessionId(), chatMessage.getSendUserId(), chatMessage.getContactId(), chatMessage.getMessageType());
+        // 只保留低基数标签，避免按 session/用户维度无限创建指标导致内存持续增长
+        String key = String.valueOf(chatMessage.getMessageType());
         Counter counter = chatMessageCounterMap.computeIfAbsent(key, k ->
                 Counter
                         .builder("chat_message_total")
                         .description("聊天消息发送总次数")
-                        .tag("session_id", chatMessage.getSessionId())
-                        .tag("send_user_id", chatMessage.getSendUserId())
-                        .tag("contact_id", chatMessage.getContactId())
                         .tag("message_type", Objects.requireNonNull(MessageTypeEnum.getByType(chatMessage.getMessageType())).getDesc())
                         .register(meterRegistry)
         );

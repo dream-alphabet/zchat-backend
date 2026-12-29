@@ -9,6 +9,7 @@ import code.dream.zchat.service.IGroupService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
@@ -52,7 +53,7 @@ public class GroupController {
         return Result.success(result);
     }
 
-    @GetMapping("/dissolve/{groupId}")
+    @PostMapping("/dissolve/{groupId}")
     @Operation(summary = "解散群聊")
     public Result<String> dissolve(@Schema(description = "群聊id") @PathVariable String groupId) {
         groupService.dissolve(groupId);
@@ -63,7 +64,7 @@ public class GroupController {
     @Operation(summary = "更新群聊信息")
     public Result<String> update(
             @Schema(description = "群聊id") @PathVariable String groupId,
-            @RequestBody UpdateGroupReq updateGroupReq
+            @Valid @RequestBody UpdateGroupReq updateGroupReq
     ) {
         groupService.updateGroup(groupId, updateGroupReq);
         return Result.success("success");

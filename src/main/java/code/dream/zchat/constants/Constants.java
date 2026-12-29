@@ -16,6 +16,8 @@ public class Constants {
     public static final long TOKEN_EXPIRE_TIME = 60 * 60 * 24 * 7;
     // 图形验证码redis key前缀
     public static final String CAPTCHA_KEY = "captcha:";
+    // 并发登录短锁key前缀
+    public static final String LOGIN_LOCK_KEY = "login:lock:";
     // 图形验证码过期时间(3分钟)
     public static final long CAPTCHA_EXPIRE_TIME = 3 * 60;
     // token请求头名称

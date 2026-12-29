@@ -6,10 +6,27 @@
         AND mp.status = 0
         AND (
                 mp.visible_type = 0
-                OR (mp.visible_type = 1 AND mp.user_id = #{currentUserId})
+                OR mp.user_id = #{currentUserId}
                 OR (mp.visible_type = 2 AND JSON_CONTAINS(mp.visible_users, JSON_QUOTE(#{currentUserId})))
                 OR (mp.visible_type = 3 AND NOT JSON_CONTAINS(mp.visible_users, JSON_QUOTE(#{currentUserId})))
         )
+    </sql>
+
+    <!-- 当前用户自己 + 好友（排除对方设置我为仅聊天的好友） -->
+    <sql id="friendScope">
+        (mp.user_id = #{currentUserId} OR mp.user_id IN (
+            SELECT uc.contact_id FROM user_contact uc
+            WHERE uc.user_id = #{currentUserId}
+              AND uc.contact_type = 0
+              AND uc.status = 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM user_contact r
+                  WHERE r.user_id = uc.contact_id
+                    AND r.contact_id = #{currentUserId}
+                    AND r.contact_type = 0
+                    AND r.permission = 1
+              )
+        ))
     </sql>
 
     <select id="getTimeline" resultType="code.dream.zchat.entity.res.moments.MomentsTimelineRes">
@@ -17,15 +34,11 @@
                mp.user_id,
                mp.content,
                mp.visible_type,
-               mp.visible_users,
                mp.create_time,
                u.nickname
         FROM moments_post mp
                  LEFT JOIN user u ON mp.user_id = u.user_id
-        WHERE mp.user_id IN
-        <foreach collection="userIds" item="id" open="(" separator="," close=")">
-            #{id}
-        </foreach>
+        WHERE <include refid="friendScope"/>
         <include refid="visibleCondition"/>
         ORDER BY mp.create_time DESC
         LIMIT #{offset}, #{limit}
@@ -34,20 +47,14 @@
     <select id="getTimelineCount" resultType="long">
         SELECT COUNT(*)
         FROM moments_post mp
-        WHERE mp.user_id IN
-        <foreach collection="userIds" item="id" open="(" separator="," close=")">
-            #{id}
-        </foreach>
+        WHERE <include refid="friendScope"/>
         <include refid="visibleCondition"/>
     </select>
 
     <select id="getUnreadCount" resultType="int">
         SELECT COUNT(*)
         FROM moments_post mp
-        WHERE mp.user_id IN
-        <foreach collection="userIds" item="id" open="(" separator="," close=")">
-            #{id}
-        </foreach>
+        WHERE <include refid="friendScope"/>
           AND mp.user_id != #{currentUserId}
           AND mp.status = 0
           AND mp.create_time &gt; FROM_UNIXTIME(#{lastOffTime} / 1000)
@@ -63,7 +70,6 @@
                mp.user_id,
                mp.content,
                mp.visible_type,
-               mp.visible_users,
                mp.create_time,
                u.nickname
         FROM moments_post mp

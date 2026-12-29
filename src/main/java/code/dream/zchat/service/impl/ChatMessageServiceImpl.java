@@ -2,6 +2,8 @@ package code.dream.zchat.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import code.dream.zchat.collector.ChatMessageMetricsCollector;
+import code.dream.zchat.controller.FileController;
+import code.dream.zchat.entity.enums.GroupStatusEnum;
 import code.dream.zchat.entity.enums.MessageStatusEnum;
 import code.dream.zchat.entity.enums.MessageTypeEnum;
 import code.dream.zchat.entity.enums.UserContactStatusEnum;
@@ -15,6 +17,8 @@ import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IChatMessageService;
+import code.dream.zchat.utils.StringTools;
+import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -54,21 +58,21 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
     public PageRes<ChatMessageRes> getMsgList(GetMsgListReq getMsgListReq) {
         // 当前用户id
         String currUserId = UserContextUtils.getUser().getUserId();
-        // 会话id
-        String sessionId = getSessionId(currUserId, getMsgListReq.getContactId());
+        SessionAccess access = getSessionAccess(currUserId, getMsgListReq.getContactId());
         IPage<ChatMessageRes> page = new Page<>(getMsgListReq.getPage(), getMsgListReq.getPageSize());
-        return PageRes.fromPage(chatMessageMapper.selectChatMessages(page, sessionId, getMsgListReq.getMaxMessageId(), currUserId));
+        return PageRes.fromPage(chatMessageMapper.selectChatMessages(page, access.sessionId(),
+                getMsgListReq.getMaxMessageId(), currUserId, access.minSendTime()));
     }
 
     @Override
     public PageRes<ChatMessageRes> searchMsgList(SearchMsgReq searchMsgReq) {
         // 当前用户id
         String currUserId = UserContextUtils.getUser().getUserId();
-        // 会话id
-        String sessionId = getSessionId(currUserId, searchMsgReq.getContactId());
+        SessionAccess access = getSessionAccess(currUserId, searchMsgReq.getContactId());
         IPage<ChatMessageRes> page = new Page<>(searchMsgReq.getPage(), searchMsgReq.getPageSize());
         // 只搜索已发送的消息（排除已撤回）
-        return PageRes.fromPage(chatMessageMapper.searchMsgList(page, sessionId, searchMsgReq.getKeyword(), MessageStatusEnum.SENT.getStatus(), currUserId));
+        return PageRes.fromPage(chatMessageMapper.searchMsgList(page, access.sessionId(),
+                searchMsgReq.getKeyword(), MessageStatusEnum.SENT.getStatus(), currUserId, access.minSendTime()));
     }
 
     @Override
@@ -86,13 +90,22 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (chatSessionUserMapper.selectOne(queryWrapper) == null) {
             throw new AppException("消息不存在");
         }
+        Long minSendTime = null;
+        if (UserContactTypeEnum.GROUP.getType().equals(message.getContactType())) {
+            UserContact groupContact = userContactMapper.findByUserIdAndContactId(currUserId, message.getContactId());
+            if (groupContact == null || groupContact.getCreateTime() == null
+                    || message.getSendTime() == null || message.getSendTime() < groupContact.getCreateTime()) {
+                throw new AppException("消息不存在");
+            }
+            minSendTime = groupContact.getCreateTime();
+        }
         // 比目标消息更新的消息数量，目标消息所在页（倒序分页）= (count + pageSize) / pageSize
-        int count = chatMessageMapper.countMsgAbove(message.getSessionId(), messageId);
+        int count = chatMessageMapper.countMsgAboveSince(message.getSessionId(), messageId, minSendTime);
         return (count + pageSize) / pageSize;
     }
 
-    // 校验联系人和会话，返回会话id
-    private String getSessionId(String currUserId, String contactId) {
+    // 校验联系人和会话，返回会话id及群聊入群时间过滤条件
+    private SessionAccess getSessionAccess(String currUserId, String contactId) {
         // 参数校验
         UserContactTypeEnum typeEnum = UserContactTypeEnum.getByPrefix(contactId);
         if (typeEnum == null) {
@@ -109,7 +122,12 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (chatSessionUser == null) {
             throw new AppException("会话不存在");
         }
-        return chatSessionUser.getSessionId();
+        // 群聊只展示入群之后的消息，避免新成员读取入群前历史
+        Long minSendTime = typeEnum == UserContactTypeEnum.GROUP ? userContact.getCreateTime() : null;
+        return new SessionAccess(chatSessionUser.getSessionId(), minSendTime);
+    }
+
+    private record SessionAccess(String sessionId, Long minSendTime) {
     }
 
     @Override
@@ -148,17 +166,29 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         updateWrapper.set(ChatMessage::getStatus, MessageStatusEnum.RECALLED.getStatus());
         updateWrapper.eq(ChatMessage::getMessageId, messageId);
         update(updateWrapper);
-        // 向接收方发送撤回消息通知
-        channelContextUtils.recallMessage(message);
-        // 更新会话的lastMessage
-        LambdaUpdateWrapper<ChatSession> updateSessionWrapper = new LambdaUpdateWrapper<>();
-        updateSessionWrapper.eq(ChatSession::getSessionId, message.getSessionId());
-        updateSessionWrapper.set(ChatSession::getLastMessage, message.getSendUserNickname() + "撤回了一条消息");
-        updateSessionWrapper.set(ChatSession::getLastReceiveTime, now);
-        chatSessionMapper.update(updateSessionWrapper);
+        // 清理文件鉴权缓存，避免撤回后 10 秒缓存期内仍可访问
+        if (message.getFileId() != null) {
+            FileController.evictFile("messages", message.getFileId());
+        }
+        if (MessageTypeEnum.CHAT_RECORD.getType().equals(message.getMessageType())) {
+            for (Integer fileId : chatMessageMapper.selectRecordFileIds(messageId)) {
+                FileController.evictFile("messages", fileId);
+            }
+        }
+        // 事务提交后再向接收方发送撤回消息通知
+        TransactionUtils.afterCommit(() -> channelContextUtils.recallMessage(message));
+        // 只有撤回的是会话最新一条消息时才更新lastMessage，避免覆盖更新的消息摘要
+        if (chatMessageMapper.countMsgAbove(message.getSessionId(), messageId) == 0) {
+            LambdaUpdateWrapper<ChatSession> updateSessionWrapper = new LambdaUpdateWrapper<>();
+            updateSessionWrapper.eq(ChatSession::getSessionId, message.getSessionId());
+            updateSessionWrapper.set(ChatSession::getLastMessage, message.getSendUserNickname() + "撤回了一条消息");
+            updateSessionWrapper.set(ChatSession::getLastReceiveTime, now);
+            chatSessionMapper.update(updateSessionWrapper);
+        }
     }
 
     @Override
+    @Transactional
     public ChatMessageRes share(ShareMsgReq shareMsgReq) {
         ChatMessage message = getById(shareMsgReq.getMessageId());
         // 参数校验
@@ -168,15 +198,64 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (!MessageStatusEnum.SENT.getStatus().equals(message.getStatus())) {
             throw new AppException("消息未发送");
         }
+        // 只允许转发普通内容消息（系统通知、通话/信令消息不能转发，避免接收方误触发通话页）
+        if (!ArrayUtils.contains(new int[]{
+                MessageTypeEnum.TEXT.getType(),
+                MessageTypeEnum.FILE.getType(),
+                MessageTypeEnum.PERSONAL_CARD.getType(),
+                MessageTypeEnum.VOICE.getType(),
+                MessageTypeEnum.CHAT_RECORD.getType()
+        }, message.getMessageType())) {
+            throw new AppException("该类型消息不能转发");
+        }
         Integer contactType = shareMsgReq.getContactType();
         UserContactTypeEnum contactTypeEnum = UserContactTypeEnum.getByType(contactType);
         if (contactTypeEnum == null) {
             throw new AppException("联系人类型无效");
         }
         String contactId = shareMsgReq.getContactId();
+        // 校验接收方类型与id前缀一致
+        if (UserContactTypeEnum.getByPrefix(contactId) != contactTypeEnum) {
+            throw new AppException("联系人类型无效");
+        }
         // 查询会话
         User currUser = UserContextUtils.getUser();
         String currUserId = currUser.getUserId();
+        // 校验与接收方仍是好友且类型一致、群聊未解散，防止写错 contact_type 或往已解散群转发
+        UserContact targetContact = userContactMapper.findByUserIdAndContactId(currUserId, contactId);
+        if (targetContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(targetContact.getStatus())
+                || !contactTypeEnum.getType().equals(targetContact.getContactType())) {
+            throw new AppException("您与对方不是好友关系");
+        }
+        Group targetGroup = null;
+        if (contactTypeEnum == UserContactTypeEnum.GROUP) {
+            targetGroup = groupMapper.selectById(contactId);
+            if (targetGroup == null) {
+                throw new AppException("群聊不存在");
+            }
+            if (!GroupStatusEnum.NORMAL.getStatus().equals(targetGroup.getStatus())) {
+                throw new AppException("群聊状态异常");
+            }
+        }
+        // 校验原消息属于当前用户所在的会话，防止越权读取他人消息
+        LambdaQueryWrapper<ChatSessionUser> sourceQuery = new LambdaQueryWrapper<>();
+        sourceQuery.eq(ChatSessionUser::getUserId, currUserId);
+        sourceQuery.eq(ChatSessionUser::getSessionId, message.getSessionId());
+        if (chatSessionUserMapper.selectOne(sourceQuery) == null) {
+            throw new AppException("消息不存在");
+        }
+        // 群聊来源消息同样要按入群时间过滤，防止通过转发接口读取入群前历史
+        if (UserContactTypeEnum.GROUP.getType().equals(message.getContactType())) {
+            UserContact sourceGroup = userContactMapper.findByUserIdAndContactId(currUserId, message.getContactId());
+            if (sourceGroup == null
+                    || !UserContactTypeEnum.GROUP.getType().equals(sourceGroup.getContactType())
+                    || !UserContactStatusEnum.FRIEND.getStatus().equals(sourceGroup.getStatus())
+                    || sourceGroup.getCreateTime() == null
+                    || message.getSendTime() == null
+                    || message.getSendTime() < sourceGroup.getCreateTime()) {
+                throw new AppException("消息不存在");
+            }
+        }
         LambdaQueryWrapper<ChatSessionUser> queryWrapper = new LambdaQueryWrapper<>();
         queryWrapper.eq(ChatSessionUser::getUserId, currUserId);
         queryWrapper.eq(ChatSessionUser::getContactId, contactId);
@@ -187,6 +266,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         // 因为是转发消息，只需要修改发送方和接收方相关信息
         String sessionId = chatSessionUser.getSessionId();
         long now = System.currentTimeMillis();
+        Long sourceMessageId = message.getMessageId();
         message.setMessageId(null);
         message.setSessionId(sessionId);
         message.setSendUserId(currUserId);
@@ -195,11 +275,26 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         message.setContactType(contactTypeEnum.getType());
         // 插入消息
         save(message);
+        // 转发聊天记录快照时复制快照文件关系，接收方才能访问快照里的文件
+        if (MessageTypeEnum.CHAT_RECORD.getType().equals(message.getMessageType())) {
+            for (Integer fileId : chatMessageMapper.selectRecordFileIds(sourceMessageId)) {
+                chatMessageMapper.insertRecordFile(message.getMessageId(), fileId);
+            }
+        }
+        // 群聊里发送方显示名优先用自己在目标群的群昵称（与普通发送一致）
+        String senderName = currUser.getNickname();
+        if (contactTypeEnum == UserContactTypeEnum.GROUP
+                && !StringTools.isEmpty(targetContact.getGroupNickname())) {
+            senderName = targetContact.getGroupNickname();
+        }
         // 更新lastMessage和lastReceiveTime
         String lastMessage = message.getMessageContent();
         // 系统通知群聊不需要表示谁说的
         if (!Objects.equals(message.getMessageType(), MessageTypeEnum.SYSTEM_NOTICE.getType())) {
-            lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? currUser.getNickname() + ": " : "") + lastMessage;
+            lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? senderName + ": " : "") + lastMessage;
+        }
+        if (lastMessage != null && lastMessage.length() > 2000) {
+            lastMessage = lastMessage.substring(0, 2000);
         }
         // 如果是用户发送的消息，收集对应指标
         chatMessageMetricsCollector.recordChatMessage(message);
@@ -210,13 +305,13 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         chatSessionMapper.update(updateWrapper);
         // 封装响应数据
         ChatMessageRes res = BeanUtil.copyProperties(message, ChatMessageRes.class);
-        res.setSendUserNickname(currUser.getNickname());
+        res.setSendUserNickname(senderName);
         // 如果是群聊, 设置一下contactName
-        if (contactTypeEnum == UserContactTypeEnum.GROUP) {
-            Group group = groupMapper.selectById(contactId);
-            res.setContactName(group.getGroupName());
+        if (contactTypeEnum == UserContactTypeEnum.GROUP && targetGroup != null) {
+            res.setContactName(targetGroup.getGroupName());
         }
-        channelContextUtils.sendChatMessage(res);
+        // 事务提交后再推送，避免回滚后客户端已收到消息
+        TransactionUtils.afterCommit(() -> channelContextUtils.sendChatMessage(res));
         return res;
     }
 }

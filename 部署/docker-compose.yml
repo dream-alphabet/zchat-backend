@@ -1,40 +1,129 @@
 services:
-    mysql:
-        image: mysql:latest
-        container_name: zchat_mysql
-        ports:
-            - "3306:3306"
-        environment:
-            TZ: Asia/Shanghai
-            MYSQL_ROOT_PASSWORD: root
-        volumes:
-            - ./mysql/data:/var/lib/mysql
-            - ./mysql/logs:/var/log/mysql
-            - ./mysql/conf/my.cnf:/etc/mysql/conf.d/my.cnf
-        privileged: true
-    redis:
-        image: redis:6.2.6
-        command: redis-server --requirepass 239856
-        container_name: zchat_redis
-        ports:
-            - "6379:6379"
-        volumes:
-            - ./redis/data:/data
-            - ./redis/logs:/var/log/redis
-    coturn:
-        image: coturn/coturn
-        container_name: coturn
-        network_mode: host
-        restart: unless-stopped
-        volumes:
-          - ./coturn/turnserver.conf:/etc/turnserver.conf:ro
-    prometheus:
-        image: prom/prometheus:latest
-        container_name: prometheus
-        user: root  # 容器以root权限运行，防止写入权限问题
-        volumes:
-          - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
-          - ./prometheus/data:/prometheus  # 持久化存储数据
-        ports:
-          - "9090:9090"
-        restart: unless-stopped
+  mysql:
+    image: mysql:8.0.27
+    container_name: zchat_mysql
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3306:3306"
+    environment:
+      TZ: Asia/Shanghai
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}"
+      MYSQL_DATABASE: zchat
+      MYSQL_USER: "${MYSQL_APP_USER:-zchat}"
+      MYSQL_PASSWORD: "${MYSQL_APP_PASSWORD:?set MYSQL_APP_PASSWORD in .env}"
+    command: ["--ngram-token-size=1"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    volumes:
+      # Windows 路径挂载 MySQL 数据目录会因 DrvFs 权限导致初始化失败，改用原生卷
+      - zchat_mysql_data:/var/lib/mysql
+      - zchat_mysql_logs:/var/log/mysql
+
+  redis:
+    image: redis:8.10.0
+    container_name: zchat_redis
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - zchat_redis_data:/data
+      - zchat_redis_logs:/var/log/redis
+
+  coturn:
+    image: docker.xuanyuan.run/coturn/coturn:latest
+    container_name: zchat_coturn
+    restart: unless-stopped
+    command: ["-c", "/etc/coturn/turnserver.conf", "--static-auth-secret=${TURN_SECRET}"]
+    environment:
+      TURN_SECRET: "${TURN_SECRET:?set TURN_SECRET in .env}"
+    ports:
+      - "3478:3478/tcp"
+      - "3478:3478/udp"
+      - "49152-49500:49152-49500/udp"
+    networks:
+      default:
+        ipv4_address: 172.28.0.10
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: zchat_prometheus
+    restart: unless-stopped
+    user: root
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - zchat_prometheus_data:/prometheus
+
+  backend:
+    image: docker.xuanyuan.run/library/amazoncorretto:21.0.13-al2027-headless
+    container_name: zchat_backend
+    restart: unless-stopped
+    entrypoint: ["java", "-jar", "/app/zchat.jar"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      # 仅监听本机，公网访问统一走 nginx（/api、/ws），避免绕过代理直连
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    environment:
+      TZ: Asia/Shanghai
+      DB_URL: "jdbc:mysql://mysql:3306/zchat?useUnicode=true&characterEncoding=utf8&connectionCollation=utf8mb4_0900_ai_ci&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai"
+      DB_USERNAME: "${MYSQL_APP_USER:-zchat}"
+      DB_PASSWORD: "${MYSQL_APP_PASSWORD:?set MYSQL_APP_PASSWORD in .env}"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+      TURN_SECRET: "${TURN_SECRET}"
+      APP_FILE_FOLDER: /files
+      APP_TRUSTED_PROXIES: "172.28.0.11"  # 仅信任固定 IP 的 nginx 转发头，防止网段内伪造
+      MIMO_API_KEY: "${MIMO_API_KEY:-not-configured}"  # 真实 key 用环境变量注入；空值会导致 Spring AI 启动失败
+    volumes:
+      - ../target/zchat-1.0.0.jar:/app/zchat.jar:ro
+      - ../../files:/files
+
+  nginx:
+    image: docker.xuanyuan.run/library/nginx:latest
+    container_name: zchat_nginx
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      default:
+        ipv4_address: 172.28.0.11
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  zchat_mysql_data:
+  zchat_mysql_logs:
+  zchat_redis_data:
+  zchat_redis_logs:
+  zchat_prometheus_data:

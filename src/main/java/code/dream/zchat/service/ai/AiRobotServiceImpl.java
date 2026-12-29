@@ -18,13 +18,11 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.content.Media;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.util.MimeType;
 
 import java.io.File;
 import java.nio.file.Files;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static code.dream.zchat.constants.Constants.*;
@@ -43,17 +41,46 @@ public class AiRobotServiceImpl implements IAiRobotService {
     private final ChatFileMapper chatFileMapper;
     private final AppConfigProperties appConfigProperties;
     private final AiRobotProperties aiRobotProperties;
+    private final java.util.concurrent.Executor aiTaskExecutor;
 
-    // 用户id与锁的映射(同一用户串行处理, 防止并发导致上下文错乱)
-    private static final ConcurrentHashMap<String, ReentrantLock> USER_LOCKS = new ConcurrentHashMap<>();
+    // 按用户分段锁：同一用户串行处理防止上下文错乱，固定数组避免锁表随历史用户数增长
+    // 锁内包含外部 AI 请求，段数取大一些降低无关用户碰撞等待
+    private static final int LOCK_STRIPES = 512;
+    private static final ReentrantLock[] USER_LOCKS = new ReentrantLock[LOCK_STRIPES];
+
+    static {
+        for (int i = 0; i < USER_LOCKS.length; i++) {
+            USER_LOCKS[i] = new ReentrantLock();
+        }
+    }
+
+    private static ReentrantLock userLock(String userId) {
+        return USER_LOCKS[(userId.hashCode() & 0x7fffffff) % LOCK_STRIPES];
+    }
 
     @Override
-    @Async("aiTaskExecutor")
     public void triggerReply(String sessionId, String contactId, Integer messageType, Integer fileType,
                              String messageContent, String fileName, Integer fileId) {
+        // 显式提交线程池，队列满时回复机器人繁忙，不静默丢弃也不阻塞发消息接口
+        try {
+            aiTaskExecutor.execute(() -> handleReply(sessionId, contactId, messageType, fileType,
+                    messageContent, fileName, fileId));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            log.warn("机器人ai任务队列已满, contactId: {}", contactId);
+            try {
+                sendReply(contactId, ROBOT_AI_BUSY_REPLY);
+            } catch (Exception ex) {
+                log.error("发送机器人繁忙提示失败, contactId: {}", contactId, ex);
+            }
+        }
+    }
+
+    private void handleReply(String sessionId, String contactId, Integer messageType, Integer fileType,
+                             String messageContent, String fileName, Integer fileId) {
         // 同一用户串行处理
-        ReentrantLock lock = USER_LOCKS.computeIfAbsent(contactId, k -> new ReentrantLock());
+        ReentrantLock lock = userLock(contactId);
         lock.lock();
+        boolean quotaConsumed = false;
         try {
             // 非文本/图片消息不消耗限流配额, 直接回复提示
             if (!isAiRoute(messageType, fileType)) {
@@ -65,6 +92,7 @@ public class AiRobotServiceImpl implements IAiRobotService {
                 sendReply(contactId, ROBOT_AI_LIMIT_REPLY);
                 return;
             }
+            quotaConsumed = true;
             // 推送正在输入状态
             channelContextUtils.sendAiTyping(contactId, sessionId);
             // 生成回复并发送
@@ -72,13 +100,13 @@ public class AiRobotServiceImpl implements IAiRobotService {
                     messageContent, fileName, fileId));
         } catch (Exception e) {
             log.error("机器人ai回复失败, contactId: {}, sessionId: {}", contactId, sessionId, e);
+            // 仅回退本次已消耗的配额，避免提示分支失败时误减配额
+            if (quotaConsumed) {
+                redisUtils.decr(AI_RATE_LIMIT_KEY + contactId);
+            }
             sendReply(contactId, ROBOT_AI_BUSY_REPLY);
         } finally {
             lock.unlock();
-            // 没有等待线程时移除锁, 防止map无限增长
-            if (!lock.hasQueuedThreads()) {
-                USER_LOCKS.remove(contactId, lock);
-            }
         }
     }
 
@@ -135,17 +163,21 @@ public class AiRobotServiceImpl implements IAiRobotService {
             if (chatFile == null) {
                 return null;
             }
-            // 图片保存路径: 文件目录/messages/{fileId}{后缀}
+            // 图片保存路径: 文件目录/messages/{fileId}{后缀}（磁盘文件名保留原始大小写）
             int index = fileName.lastIndexOf(".");
-            String ext = index == -1 ? "" : fileName.substring(index).toLowerCase();
+            String ext = index == -1 ? "" : fileName.substring(index);
             String path = appConfigProperties.getFileFolder() + "/" + MESSAGE_FOLDER + "/" + fileId + ext;
             File file = new File(path);
             if (!file.exists()) {
                 return null;
             }
+            // 图片过大不送多模态模型，降级为纯文本，避免并发读大文件占用大量堆内存
+            if (file.length() > 5 * 1024 * 1024) {
+                return null;
+            }
             byte[] bytes = Files.readAllBytes(file.toPath());
             // 后缀映射mimeType
-            String mimeType = switch (ext) {
+            String mimeType = switch (ext.toLowerCase(java.util.Locale.ROOT)) {
                 case ".jpg", ".jpeg" -> "image/jpeg";
                 case ".gif" -> "image/gif";
                 case ".webp" -> "image/webp";

@@ -18,31 +18,31 @@
         left join user_contact uc2
         on uc2.user_id = #{currUserId} and uc2.contact_id = cm.send_user_id and uc2.status = 1 and
         uc2.contact_type = 0
-        WHERE session_id = #{sessionId}
+        WHERE cm.session_id = #{sessionId}
         <if test="maxMessageId != null">
             and cm.message_id &lt; #{maxMessageId}
+        </if>
+        <if test="minSendTime != null">
+            and cm.send_time &gt;= #{minSendTime}
         </if>
         order by cm.message_id desc
     </select>
     <select id="getUnreadCount" resultType="code.dream.zchat.websocket.entity.UnreadCountDO">
-        SELECT
-        session_id,
-        COUNT(message_id) AS unread_count
-        FROM chat_message
-        WHERE
-        <choose>
-            <when test="groupIds != null and groupIds.size() > 0">
-                (contact_id = #{userId} OR contact_id IN
-                <foreach collection="groupIds" item="groupId" open="(" separator="," close=")">
-                    #{groupId}
-                </foreach>)
-            </when>
-            <otherwise>
-                contact_id = #{userId}
-            </otherwise>
-        </choose>
-        AND send_time > #{lastOffTime}
-        GROUP BY session_id
+        SELECT cm.session_id,
+               COUNT(cm.message_id) AS unread_count
+        FROM chat_message cm
+        JOIN chat_session_user csu ON csu.session_id = cm.session_id AND csu.user_id = #{userId}
+        LEFT JOIN user_contact uc ON cm.contact_type = 1
+            AND uc.user_id = #{userId} AND uc.contact_type = 1
+            AND uc.contact_id = cm.contact_id AND uc.status = 1
+        WHERE (
+            (cm.contact_type = 0 AND cm.contact_id = #{userId})
+            OR (cm.contact_type = 1 AND uc.contact_id IS NOT NULL AND cm.send_time &gt;= uc.create_time)
+        )
+        AND cm.send_time &gt; #{lastOffTime}
+        AND cm.status = 1
+        AND (cm.send_user_id IS NULL OR cm.send_user_id != #{userId})
+        GROUP BY cm.session_id
     </select>
     <select id="searchMsgList" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
         SELECT cm.*,
@@ -63,6 +63,9 @@
         uc2.contact_type = 0
         WHERE cm.session_id = #{sessionId}
         AND cm.status = #{status}
+        <if test="minSendTime != null">
+            AND cm.send_time &gt;= #{minSendTime}
+        </if>
         AND (
             (cm.message_type = 0 AND MATCH(cm.message_content) AGAINST(#{keyword} IN NATURAL LANGUAGE MODE))
             OR (cm.message_type = 1 AND cm.file_type = 2 AND MATCH(cm.file_name) AGAINST(#{keyword} IN NATURAL LANGUAGE MODE))
@@ -71,6 +74,13 @@
     </select>
     <select id="countMsgAbove" resultType="java.lang.Integer">
         SELECT COUNT(*) FROM chat_message WHERE session_id = #{sessionId} AND message_id &gt; #{messageId}
+    </select>
+    <select id="countMsgAboveSince" resultType="java.lang.Integer">
+        SELECT COUNT(*) FROM chat_message
+        WHERE session_id = #{sessionId} AND message_id &gt; #{messageId}
+        <if test="minSendTime != null">
+            AND send_time &gt;= #{minSendTime}
+        </if>
     </select>
     <select id="selectChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
         SELECT cm.*,

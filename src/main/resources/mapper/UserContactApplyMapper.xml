@@ -30,6 +30,7 @@
         SELECT COUNT(apply_id)
         FROM user_contact_apply
         WHERE receive_user_id = #{receiveUserId}
+          AND status = 0
           AND apply_time > #{lastOffTime};
     </select>
 </mapper>

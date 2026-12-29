@@ -2,6 +2,7 @@ package code.dream.zchat.service;
 
 import code.dream.zchat.entity.po.MomentsComment;
 import code.dream.zchat.entity.req.moments.AddCommentReq;
+import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.moments.MomentsCommentRes;
 import com.baomidou.mybatisplus.extension.service.IService;
 
@@ -30,6 +31,12 @@ public interface IMomentsCommentService extends IService<MomentsComment> {
      *
      * @param commentId 评论ID
      * @param userId    操作者ID（需为动态发布者）
+     * @return 实际软删除的评论条数（含级联子回复）
      */
-    void deleteComment(Integer commentId, String userId);
+    int deleteComment(Integer commentId, String userId);
+
+    /**
+     * 分页获取动态评论（按时间倒序，最新一页在前）
+     */
+    PageRes<MomentsCommentRes> getCommentList(Integer postId, String userId, int page, int pageSize);
 }

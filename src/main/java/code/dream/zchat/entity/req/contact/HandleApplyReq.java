@@ -2,6 +2,7 @@ package code.dream.zchat.entity.req.contact;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
@@ -16,6 +17,7 @@ public class HandleApplyReq {
     @Schema(description = "处理状态")
     private Integer status;
 
+    @Size(max = 20)
     @Schema(description = "处理备注（给申请人设置的备注，仅好友申请有效）", nullable = true)
     private String handleRemark;
 

@@ -7,7 +7,10 @@ import code.dream.zchat.exception.UnauthorizedException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.validation.BindException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -21,31 +24,58 @@ import static code.dream.zchat.constants.Constants.REQUEST_ERROR_CODE_KEY;
 @RequiredArgsConstructor
 public class GlobalExceptionHandler {
     @ExceptionHandler(value = Exception.class)
-    public Result<String> handleException(Exception e, HttpServletRequest request) {
+    public ResponseEntity<Result<String>> handleException(Exception e, HttpServletRequest request) {
         String url = (String) request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
         String method = request.getMethod();
-        log.error("请求错误，请求地址:{}, 请求方式:{}, 错误信息:", url, method, e);
-        if (e instanceof NoHandlerFoundException) {
+        if (e instanceof NoHandlerFoundException
+                || e instanceof org.springframework.web.servlet.resource.NoResourceFoundException) {
             // 404不存在
+            log.warn("接口不存在，请求地址:{}, 请求方式:{}", url, method);
             request.setAttribute(REQUEST_ERROR_CODE_KEY, ResponseCodeEnum.NOT_FOUND);
-            return Result.error(ResponseCodeEnum.NOT_FOUND);
-        } else if (e instanceof BindException || e instanceof MethodArgumentTypeMismatchException) {
-            // 请求参数错误
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Result.error(ResponseCodeEnum.NOT_FOUND));
+        } else if (e instanceof org.springframework.web.HttpRequestMethodNotSupportedException) {
+            // 请求方式不支持（如已改为 POST 的接口被 GET 调用）
+            log.warn("请求方式不支持，请求地址:{}, 请求方式:{}", url, method);
+            request.setAttribute(REQUEST_ERROR_CODE_KEY, ResponseCodeEnum.METHOD_NOT_ALLOWED);
+            return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED).body(Result.error(ResponseCodeEnum.METHOD_NOT_ALLOWED));
+        } else if (e instanceof BindException || e instanceof MethodArgumentTypeMismatchException
+                || e instanceof MissingServletRequestParameterException
+                || e instanceof jakarta.validation.ConstraintViolationException
+                || e instanceof org.springframework.http.converter.HttpMessageNotReadableException
+                || e instanceof org.springframework.web.multipart.support.MissingServletRequestPartException
+                || e instanceof org.springframework.web.multipart.MaxUploadSizeExceededException) {
+            // 请求参数错误：优先返回具体的校验提示，拿不到再回退通用文案
+            String errorMsg = null;
+            if (e instanceof BindException bindException
+                    && bindException.getBindingResult().getFieldError() != null) {
+                errorMsg = bindException.getBindingResult().getFieldError().getDefaultMessage();
+            } else if (e instanceof jakarta.validation.ConstraintViolationException violationException
+                    && !violationException.getConstraintViolations().isEmpty()) {
+                errorMsg = violationException.getConstraintViolations().iterator().next().getMessage();
+            }
+            log.warn("请求参数错误，请求地址:{}, 请求方式:{}, 错误: {}", url, method, e.getMessage());
             request.setAttribute(REQUEST_ERROR_CODE_KEY, ResponseCodeEnum.PARAMETER_ERROR);
-            return Result.error(ResponseCodeEnum.PARAMETER_ERROR);
+            Result<String> result = Result.error(ResponseCodeEnum.PARAMETER_ERROR);
+            if (errorMsg != null && !errorMsg.isBlank()) {
+                result.setMsg(errorMsg);
+            }
+            return ResponseEntity.badRequest().body(result);
         } else if (e instanceof AppException) {
             // 业务异常
+            log.warn("业务异常，请求地址:{}, 请求方式:{}, 信息: {}", url, method, e.getMessage());
             request.setAttribute(REQUEST_ERROR_CODE_KEY, ResponseCodeEnum.BUSINESS_ERROR);
             Result<String> result = Result.error(ResponseCodeEnum.BUSINESS_ERROR);
             result.setMsg(e.getMessage());
-            return result;
+            return ResponseEntity.badRequest().body(result);
         } else if (e instanceof UnauthorizedException) {
             // 未登录
+            log.warn("未登录访问，请求地址:{}, 请求方式:{}", url, method);
             request.setAttribute(REQUEST_ERROR_CODE_KEY, ResponseCodeEnum.UNAUTHORIZED);
-            return Result.error(ResponseCodeEnum.UNAUTHORIZED);
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Result.error(ResponseCodeEnum.UNAUTHORIZED));
         }
         // 服务器内部错误
+        log.error("请求错误，请求地址:{}, 请求方式:{}, 错误信息:", url, method, e);
         request.setAttribute(REQUEST_ERROR_CODE_KEY, ResponseCodeEnum.INTERNAL_ERROR);
-        return Result.error(ResponseCodeEnum.INTERNAL_ERROR);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Result.error(ResponseCodeEnum.INTERNAL_ERROR));
     }
 }

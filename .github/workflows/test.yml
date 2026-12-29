@@ -1,0 +1,37 @@
+name: backend-test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: zchat
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Init database schema
+        run: docker run --rm -i --network host mysql:8 mysql -h127.0.0.1 -uroot -proot zchat < 部署/init.sql
+      - name: Run tests with real MySQL
+        env:
+          ZCHAT_MYSQL_TEST_URL: jdbc:mysql://127.0.0.1:3306/zchat?useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=utf8
+          ZCHAT_MYSQL_TEST_USER: root
+          ZCHAT_MYSQL_TEST_PASSWORD: root
+        run: mvn -B test

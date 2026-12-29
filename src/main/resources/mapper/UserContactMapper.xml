@@ -43,20 +43,21 @@
             AND uc.contact_type = #{contactType}
         </if>
         AND uc.status = 1
+        AND (
         <if test="contactType == 0">
-            AND MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+            MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+            OR MATCH(uc.remark) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
         </if>
         <if test="contactType == 1">
-            AND MATCH(gi.group_name) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+            MATCH(gi.group_name) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+            OR MATCH(uc.remark) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
         </if>
         <if test="contactType == null">
-            AND (
             MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
-            OR
-            MATCH(gi.group_name) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
-            )
+            OR MATCH(gi.group_name) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+            OR MATCH(uc.remark) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
         </if>
-        OR MATCH(uc.remark) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)
+        )
     </select>
     <select id="getGroupMembers" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
         SELECT uc.user_id,

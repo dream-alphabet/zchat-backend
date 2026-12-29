@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS `chat_file` (
 
 -- 数据导出被取消选择。
 
+-- 聊天记录快照引用的文件关系，供文件鉴权按文件id索引查询
+CREATE TABLE IF NOT EXISTS `chat_record_file` (
+  `message_id` bigint NOT NULL COMMENT '聊天记录消息id',
+  `file_id` int unsigned NOT NULL COMMENT '快照中引用的文件id',
+  PRIMARY KEY (`message_id`,`file_id`),
+  KEY `idx_file_id` (`file_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='聊天记录快照文件关系表';
+
 -- 导出  表 zchat.chat_message 结构
 CREATE TABLE IF NOT EXISTS `chat_message` (
   `message_id` bigint NOT NULL AUTO_INCREMENT COMMENT '消息自增ID',
@@ -49,7 +57,10 @@ CREATE TABLE IF NOT EXISTS `chat_message` (
   `data` json DEFAULT NULL COMMENT '消息附加数据，某些消息类型可能有附加数据，json格式',
   PRIMARY KEY (`message_id`) USING BTREE,
   KEY `idx_session_id` (`session_id`) USING BTREE,
+  KEY `idx_session_message` (`session_id`,`message_id`) USING BTREE,
   KEY `send_time` (`send_time`),
+  KEY `idx_file_id` (`file_id`),
+  KEY `idx_contact_send_time` (`contact_id`,`send_time`),
   FULLTEXT KEY `idx_ft_message_content` (`message_content`) /*!50100 WITH PARSER `ngram` */ ,
   FULLTEXT KEY `idx_ft_file_name` (`file_name`) /*!50100 WITH PARSER `ngram` */ 
 ) ENGINE=InnoDB AUTO_INCREMENT=50 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=DYNAMIC COMMENT='聊天消息表';
@@ -85,9 +96,10 @@ CREATE TABLE IF NOT EXISTS `group_info` (
   `group_owner_id` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '群主id',
   `group_notice` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci DEFAULT NULL COMMENT '群公告',
   `join_type` tinyint(1) NOT NULL DEFAULT '1' COMMENT '0:直接加入 1:需要验证',
-  `status` tinyint(1) NOT NULL DEFAULT '1' COMMENT '状态 0:正常 1:解散',
+  `status` tinyint(1) NOT NULL DEFAULT '0' COMMENT '状态 0:正常 1:解散',
   `create_time` bigint NOT NULL COMMENT '创建时间',
   PRIMARY KEY (`group_id`) USING BTREE,
+  UNIQUE KEY `uk_group_name` (`group_name`),
   FULLTEXT KEY `idx_ft_group_name` (`group_name`) /*!50100 WITH PARSER `ngram` */ 
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=DYNAMIC COMMENT='群组表';
 
@@ -130,7 +142,8 @@ CREATE TABLE IF NOT EXISTS `moments_media` (
   `file_name` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '文件名',
   `sort_order` tinyint NOT NULL COMMENT '排序序号（0~8）',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `post_id_sort_order` (`post_id`,`sort_order`)
+  UNIQUE KEY `post_id_sort_order` (`post_id`,`sort_order`),
+  KEY `idx_file_id` (`file_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='动态多媒体资源';
 
 -- 数据导出被取消选择。
@@ -145,7 +158,8 @@ CREATE TABLE IF NOT EXISTS `moments_post` (
   `status` tinyint NOT NULL DEFAULT '0' COMMENT '状态: 0-正常, -1-已删除(软删)',
   `create_time` datetime(3) NOT NULL DEFAULT (now(3)) COMMENT '创建时间(发布时间)',
   PRIMARY KEY (`id`),
-  KEY `user_id_create_time` (`user_id`,`create_time`)
+  KEY `user_id_create_time` (`user_id`,`create_time`),
+  KEY `idx_create_time` (`create_time`)
 ) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='朋友圈动态表';
 
 -- 数据导出被取消选择。
@@ -206,7 +220,9 @@ CREATE TABLE IF NOT EXISTS `user_contact_apply` (
   `handle_permission` tinyint(1) DEFAULT NULL COMMENT '处理权限 0:允许看朋友圈\r\n  1:仅聊天(仅私聊申请有效)',
   `apply_time` bigint NOT NULL COMMENT '申请时间',
   `handle_time` bigint DEFAULT NULL COMMENT '处理时间',
-  PRIMARY KEY (`apply_id`) USING BTREE
+  PRIMARY KEY (`apply_id`) USING BTREE,
+  UNIQUE KEY `uk_apply_user_contact` (`apply_user_id`,`contact_id`),
+  KEY `idx_receive_apply` (`receive_user_id`,`apply_time`)
 ) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=DYNAMIC COMMENT='联系人申请';
 
 -- 数据导出被取消选择。

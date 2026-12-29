@@ -60,7 +60,8 @@ class AiRobotServiceImplTest {
     @BeforeEach
     void setUp() {
         aiRobotService = new AiRobotServiceImpl(chatClient, chatSessionService, redisUtils,
-                channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties);
+                channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties,
+                command -> command.run());
         // lenient: 非文本/图片消息不消耗限流配额, 不调用tryInc, 此stub仅对走限流分支的用例生效
         lenient().when(redisUtils.tryInc(anyString(), anyInt(), anyLong())).thenReturn(true);
         // lenient: 限流/不支持类型等路径不会调用prompt链, 这些stub仅在调用ai的用例中生效
@@ -117,6 +118,26 @@ class AiRobotServiceImplTest {
         assertThat(captor.getValue().getMessageContent()).isEqualTo("图里是一只猫");
     }
 
+    // 大写扩展名图片在 Linux 上按原始文件名读取，不能因为转小写找不到文件
+    @Test
+    void uppercaseImageExtensionReadsMedia() throws IOException {
+        when(callResponseSpec.content()).thenReturn("图里是一只猫");
+        Path dir = Files.createDirectories(tempDir.resolve("messages"));
+        Files.write(dir.resolve("2.JPG"), new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF});
+        when(appConfigProperties.getFileFolder()).thenReturn(tempDir.toString());
+        ChatFile chatFile = new ChatFile();
+        chatFile.setId(2);
+        when(chatFileMapper.selectById(2)).thenReturn(chatFile);
+
+        aiRobotService.triggerReply("session1", "user1", MessageTypeEnum.FILE.getType(),
+                FileTypeEnum.IMAGE.getType(), "看看这张图", "2.JPG", 2);
+
+        ArgumentCaptor<UserMessage> userCaptor = ArgumentCaptor.forClass(UserMessage.class);
+        verify(requestSpec).messages(userCaptor.capture());
+        assertThat(userCaptor.getValue().getMedia()).hasSize(1);
+        assertThat(userCaptor.getValue().getMedia().get(0).getMimeType().getSubtype()).isEqualTo("jpeg");
+    }
+
     // 非文本/图片消息不调ai, 回复提示文案
     @Test
     void unsupportedMessageTypeRepliesNotice() {
@@ -145,7 +166,7 @@ class AiRobotServiceImplTest {
         verify(channelContextUtils, never()).sendAiTyping(anyString(), anyString());
     }
 
-    // ai异常时发送兜底文案
+    // ai异常时发送兜底文案并回退已消耗配额
     @Test
     void aiErrorSendsFallbackReply() {
         when(callResponseSpec.content()).thenThrow(new RuntimeException("api error"));
@@ -156,6 +177,45 @@ class AiRobotServiceImplTest {
         ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
         verify(chatSessionService).sendMessage(captor.capture(), eq(ROBOT_USER_ID));
         assertThat(captor.getValue().getMessageContent()).isEqualTo(ROBOT_AI_BUSY_REPLY);
+        verify(redisUtils, times(1)).decr(AI_RATE_LIMIT_KEY + "user1");
+    }
+
+    // 非支持类型提示发送失败时未消耗配额，不能误减限流计数
+    @Test
+    void unsupportedReplyFailureDoesNotDecrQuota() {
+        doAnswer(inv -> {
+            SendMsgReq req = inv.getArgument(0);
+            if (ROBOT_AI_NOT_SUPPORTED_REPLY.equals(req.getMessageContent())) {
+                throw new RuntimeException("db error");
+            }
+            return null;
+        }).when(chatSessionService).sendMessage(any(SendMsgReq.class), eq(ROBOT_USER_ID));
+
+        aiRobotService.triggerReply("session1", "user1", MessageTypeEnum.VOICE.getType(),
+                null, null, "voice.m4a", 5);
+
+        verify(redisUtils, never()).decr(anyString());
+        ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
+        verify(chatSessionService, times(2)).sendMessage(captor.capture(), eq(ROBOT_USER_ID));
+        assertThat(captor.getAllValues().get(1).getMessageContent()).isEqualTo(ROBOT_AI_BUSY_REPLY);
+    }
+
+    // 限流提示发送失败时不能把已满的配额减回来
+    @Test
+    void rateLimitReplyFailureDoesNotDecrQuota() {
+        when(redisUtils.tryInc(anyString(), anyInt(), anyLong())).thenReturn(false);
+        doAnswer(inv -> {
+            SendMsgReq req = inv.getArgument(0);
+            if (ROBOT_AI_LIMIT_REPLY.equals(req.getMessageContent())) {
+                throw new RuntimeException("db error");
+            }
+            return null;
+        }).when(chatSessionService).sendMessage(any(SendMsgReq.class), eq(ROBOT_USER_ID));
+
+        aiRobotService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
+                null, "你好", null, null);
+
+        verify(redisUtils, never()).decr(anyString());
     }
 
     // ai返回空时发送兜底文案
@@ -198,5 +258,39 @@ class AiRobotServiceImplTest {
         ArgumentCaptor<UserMessage> userCaptor = ArgumentCaptor.forClass(UserMessage.class);
         verify(requestSpec).messages(userCaptor.capture());
         assertThat(userCaptor.getValue().getMedia()).isEmpty();
+    }
+
+    // 线程池队列满时回复机器人繁忙，不静默丢弃
+    @Test
+    void rejectedTaskSendsBusyReply() {
+        AiRobotServiceImpl rejectedService = new AiRobotServiceImpl(chatClient, chatSessionService, redisUtils,
+                channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties,
+                command -> {
+                    throw new java.util.concurrent.RejectedExecutionException("full");
+                });
+
+        rejectedService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
+                null, "你好", null, null);
+
+        ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
+        verify(chatSessionService).sendMessage(captor.capture(), eq(ROBOT_USER_ID));
+        assertThat(captor.getValue().getMessageContent()).isEqualTo(ROBOT_AI_BUSY_REPLY);
+    }
+
+    // Spring ThreadPoolTaskExecutor 队列满时实际抛出的是 TaskRejectedException
+    @Test
+    void taskRejectedExceptionSendsBusyReply() {
+        AiRobotServiceImpl rejectedService = new AiRobotServiceImpl(chatClient, chatSessionService, redisUtils,
+                channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties,
+                command -> {
+                    throw new org.springframework.core.task.TaskRejectedException("full");
+                });
+
+        rejectedService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
+                null, "你好", null, null);
+
+        ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
+        verify(chatSessionService).sendMessage(captor.capture(), eq(ROBOT_USER_ID));
+        assertThat(captor.getValue().getMessageContent()).isEqualTo(ROBOT_AI_BUSY_REPLY);
     }
 }

@@ -1,14 +1,17 @@
 package code.dream.zchat.entity.req.contact;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 @Data
 public class UpdateContactSettingReq {
     @Schema(description = "联系人id")
     private String contactId;
+    @Size(max = 20)
     @Schema(description = "备注", nullable = true)
     private String remark;
+    @Size(max = 20)
     @Schema(description = "在群聊中的昵称", nullable = true)
     private String groupNickname;
     @Schema(description = "消息免打扰 0:关闭 1:开启", nullable = true)

@@ -1,0 +1,309 @@
+package code.dream.zchat.service.impl;
+
+import code.dream.zchat.collector.ChatMessageMetricsCollector;
+import code.dream.zchat.entity.enums.GroupStatusEnum;
+import code.dream.zchat.entity.enums.MessageStatusEnum;
+import code.dream.zchat.entity.enums.MessageTypeEnum;
+import code.dream.zchat.entity.po.ChatMessage;
+import code.dream.zchat.entity.po.ChatSessionUser;
+import code.dream.zchat.entity.po.Group;
+import code.dream.zchat.entity.po.User;
+import code.dream.zchat.entity.po.UserContact;
+import code.dream.zchat.entity.req.chat.GetMsgListReq;
+import code.dream.zchat.entity.req.chat.ShareMsgReq;
+import code.dream.zchat.exception.AppException;
+import code.dream.zchat.mapper.*;
+import code.dream.zchat.utils.UserContextUtils;
+import code.dream.zchat.websocket.utils.ChannelContextUtils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class ChatMessageServiceImplTest {
+
+    @Mock
+    ChatMessageMapper chatMessageMapper;
+    @Mock
+    UserContactMapper userContactMapper;
+    @Mock
+    ChatSessionUserMapper chatSessionUserMapper;
+    @Mock
+    ChatSessionMapper chatSessionMapper;
+    @Mock
+    ChannelContextUtils channelContextUtils;
+    @Mock
+    ChatMessageMetricsCollector chatMessageMetricsCollector;
+    @Mock
+    GroupMapper groupMapper;
+
+    ChatMessageServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        // 初始化 MyBatis-Plus lambda 元数据缓存，纯单测环境没有 MyBatis 容器
+        org.apache.ibatis.builder.MapperBuilderAssistant assistant =
+                new org.apache.ibatis.builder.MapperBuilderAssistant(
+                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), "");
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant,
+                code.dream.zchat.entity.po.ChatMessage.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant,
+                code.dream.zchat.entity.po.ChatSession.class);
+        service = new ChatMessageServiceImpl(chatMessageMapper, userContactMapper, chatSessionUserMapper,
+                chatSessionMapper, channelContextUtils, chatMessageMetricsCollector, groupMapper);
+        ReflectionTestUtils.setField(service, "baseMapper", chatMessageMapper);
+        User user = new User();
+        user.setUserId("U1");
+        user.setNickname("u1");
+        UserContextUtils.setUser(user);
+    }
+
+    @AfterEach
+    void tearDown() {
+        UserContextUtils.removeUser();
+    }
+
+    private ChatMessage sentMessage() {
+        ChatMessage message = new ChatMessage();
+        message.setMessageId(1L);
+        message.setSessionId("s0");
+        message.setMessageType(MessageTypeEnum.TEXT.getType());
+        message.setMessageContent("hi");
+        message.setSendUserId("U1");
+        message.setStatus(MessageStatusEnum.SENT.getStatus());
+        return message;
+    }
+
+    private ShareMsgReq req(String contactId, int contactType) {
+        ShareMsgReq req = new ShareMsgReq();
+        req.setMessageId(1L);
+        req.setContactId(contactId);
+        req.setContactType(contactType);
+        return req;
+    }
+
+    // 转发目标类型与id前缀不一致直接拒绝
+    @Test
+    void shareMismatchedContactTypeRejected() {
+        when(chatMessageMapper.selectById(1L)).thenReturn(sentMessage());
+
+        assertThatThrownBy(() -> service.share(req("U2", 1)))
+                .isInstanceOf(AppException.class)
+                .hasMessage("联系人类型无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+        verifyNoInteractions(chatSessionUserMapper);
+    }
+
+    private code.dream.zchat.entity.res.chat.ChatMessageRes recallableMessage() {
+        code.dream.zchat.entity.res.chat.ChatMessageRes message = new code.dream.zchat.entity.res.chat.ChatMessageRes();
+        message.setMessageId(1L);
+        message.setSessionId("s1");
+        message.setMessageType(MessageTypeEnum.TEXT.getType());
+        message.setMessageContent("hi");
+        message.setSendUserId("U1");
+        message.setSendUserNickname("u1");
+        message.setSendTime(System.currentTimeMillis());
+        message.setStatus(MessageStatusEnum.SENT.getStatus());
+        return message;
+    }
+
+    // 撤回旧消息不能覆盖会话最新的 lastMessage
+    @Test
+    void recallOldMessageDoesNotOverwriteLastMessage() {
+        when(chatMessageMapper.selectChatMessageById(1L, "U1")).thenReturn(recallableMessage());
+        when(chatMessageMapper.countMsgAbove("s1", 1L)).thenReturn(2);
+
+        service.recall(1L);
+
+        verify(chatSessionMapper, never()).update(any());
+    }
+
+    // 撤回最新消息才更新会话 lastMessage
+    @Test
+    void recallLatestMessageUpdatesLastMessage() {
+        when(chatMessageMapper.selectChatMessageById(1L, "U1")).thenReturn(recallableMessage());
+        when(chatMessageMapper.countMsgAbove("s1", 1L)).thenReturn(0);
+
+        service.recall(1L);
+
+        verify(chatSessionMapper).update(any());
+    }
+
+    // 通话记录不能转发（接收方会误触发通话页）
+    @Test
+    void shareCallMessageRejected() {
+        ChatMessage call = sentMessage();
+        call.setMessageType(MessageTypeEnum.VIDEO_CALL.getType());
+        when(chatMessageMapper.selectById(1L)).thenReturn(call);
+
+        assertThatThrownBy(() -> service.share(req("U2", 0)))
+                .isInstanceOf(AppException.class)
+                .hasMessage("该类型消息不能转发");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 群聊消息列表只查入群之后的消息（传 minSendTime=user_contact.create_time）
+    @Test
+    void groupMessageListStartsAtJoinTime() {
+        UserContact group = new UserContact();
+        group.setUserId("U1");
+        group.setContactId("G1");
+        group.setContactType(1);
+        group.setStatus(1);
+        group.setCreateTime(5000L);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(group);
+        ChatSessionUser sessionUser = new ChatSessionUser();
+        sessionUser.setSessionId("g1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
+        when(chatMessageMapper.selectChatMessages(any(), eq("g1"), isNull(), eq("U1"), eq(5000L)))
+                .thenReturn(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>());
+        GetMsgListReq req = new GetMsgListReq();
+        req.setPage(1);
+        req.setPageSize(20);
+        req.setContactId("G1");
+
+        service.getMsgList(req);
+
+        verify(chatMessageMapper).selectChatMessages(any(), eq("g1"), isNull(), eq("U1"), eq(5000L));
+    }
+
+    // 入群前的消息不能通过页码接口定位
+    @Test
+    void oldGroupMessagePageNumRejected() {
+        ChatMessage old = sentMessage();
+        old.setSessionId("g1");
+        old.setContactId("G1");
+        old.setContactType(1);
+        old.setSendTime(100L);
+        when(chatMessageMapper.selectById(1L)).thenReturn(old);
+        ChatSessionUser sessionUser = new ChatSessionUser();
+        sessionUser.setSessionId("g1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
+        UserContact group = new UserContact();
+        group.setUserId("U1");
+        group.setContactId("G1");
+        group.setContactType(1);
+        group.setStatus(1);
+        group.setCreateTime(5000L);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(group);
+
+        assertThatThrownBy(() -> service.getMsgPageNum(1L, 20))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息不存在");
+        verify(chatMessageMapper, never()).countMsgAboveSince(anyString(), anyLong(), anyLong());
+    }
+
+    // 群聊入群前消息不能通过转发接口读取
+    @Test
+    void shareOldGroupMessageRejected() {
+        ChatMessage old = sentMessage();
+        old.setSessionId("g1");
+        old.setContactId("G1");
+        old.setContactType(1);
+        old.setSendTime(100L);
+        when(chatMessageMapper.selectById(1L)).thenReturn(old);
+        UserContact target = new UserContact();
+        target.setUserId("U1");
+        target.setContactId("U2");
+        target.setContactType(0);
+        target.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(target);
+        ChatSessionUser sessionUser = new ChatSessionUser();
+        sessionUser.setSessionId("g1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
+        UserContact sourceGroup = new UserContact();
+        sourceGroup.setUserId("U1");
+        sourceGroup.setContactId("G1");
+        sourceGroup.setContactType(1);
+        sourceGroup.setStatus(1);
+        sourceGroup.setCreateTime(5000L);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(sourceGroup);
+
+        ShareMsgReq req = req("U2", 0);
+        assertThatThrownBy(() -> service.share(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息不存在");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 转发到已解散群被拒绝
+    @Test
+    void shareToDissolvedGroupRejected() {
+        when(chatMessageMapper.selectById(1L)).thenReturn(sentMessage());
+        UserContact groupContact = new UserContact();
+        groupContact.setUserId("U1");
+        groupContact.setContactId("G1");
+        groupContact.setContactType(1);
+        groupContact.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(groupContact);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setStatus(GroupStatusEnum.DISSOLVE.getStatus());
+        when(groupMapper.selectById("G1")).thenReturn(group);
+
+        assertThatThrownBy(() -> service.share(req("G1", 1)))
+                .isInstanceOf(AppException.class)
+                .hasMessage("群聊状态异常");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    private void mockShareToGroup(String groupNickname) {
+        when(chatMessageMapper.selectById(1L)).thenReturn(sentMessage());
+        UserContact targetContact = new UserContact();
+        targetContact.setUserId("U1");
+        targetContact.setContactId("G1");
+        targetContact.setContactType(1);
+        targetContact.setStatus(1);
+        targetContact.setGroupNickname(groupNickname);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(targetContact);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupName("测试群");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectById("G1")).thenReturn(group);
+        ChatSessionUser sessionUser = new ChatSessionUser();
+        sessionUser.setSessionId("g1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
+    }
+
+    // 转发到群：发送方名称优先用目标群里的群昵称，并写进会话 lastMessage 前缀
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void shareToGroupUsesGroupNickname() {
+        mockShareToGroup("老张");
+
+        code.dream.zchat.entity.res.chat.ChatMessageRes res = service.share(req("G1", 1));
+
+        assertThat(res.getSendUserNickname()).isEqualTo("老张");
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper> captor =
+                org.mockito.ArgumentCaptor.forClass(
+                        com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(chatSessionMapper).update(captor.capture());
+        assertThat(captor.getValue().getParamNameValuePairs().values()).contains("老张: hi");
+    }
+
+    // 转发到群：没有群昵称时回退账号昵称
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void shareToGroupFallsBackToNickname() {
+        mockShareToGroup(null);
+
+        code.dream.zchat.entity.res.chat.ChatMessageRes res = service.share(req("G1", 1));
+
+        assertThat(res.getSendUserNickname()).isEqualTo("u1");
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper> captor =
+                org.mockito.ArgumentCaptor.forClass(
+                        com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(chatSessionMapper).update(captor.capture());
+        assertThat(captor.getValue().getParamNameValuePairs().values()).contains("u1: hi");
+    }
+}

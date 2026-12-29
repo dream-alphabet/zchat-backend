@@ -5,13 +5,15 @@ import code.dream.zchat.exception.AppException;
 import org.bytedeco.javacpp.Loader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.util.DigestUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 
 import static code.dream.zchat.constants.Constants.*;
 
@@ -20,23 +22,17 @@ import static code.dream.zchat.constants.Constants.*;
  */
 public class FileTools {
     private static final Logger log = LoggerFactory.getLogger(FileTools.class);
+    // 头像/群封面/朋友圈背景大小与尺寸上限
+    private static final long AVATAR_MAX_SIZE = 5 * 1024 * 1024L;
+    private static final int AVATAR_MAX_DIMENSION = 4096;
 
     private FileTools() {
     }
 
     /**
-     * 计算文件哈希
-     *
-     * @param file 文件
-     * @return 文件哈希
+     * 临时文件与流式计算的 MD5
      */
-    public static String getFileHash(MultipartFile file) {
-        try {
-            return DigestUtils.md5DigestAsHex(file.getInputStream());
-        } catch (IOException e) {
-            log.error("计算文件哈希失败, file: {}", file.getOriginalFilename(), e);
-            throw new AppException("文件保存失败");
-        }
+    public record TempFile(String path, String hash) {
     }
 
     /**
@@ -56,6 +52,7 @@ public class FileTools {
                 if (size > VIDEO_MAX_SIZE) {
                     throw new AppException(String.format("视频不能大于%dMB", VIDEO_MAX_MB));
                 }
+                break;
             case FILE:
                 if (size > FILE_MAX_SIZE) {
                     throw new AppException(String.format("文件不能大于%dMB", FILE_MAX_MB));
@@ -64,42 +61,146 @@ public class FileTools {
     }
 
     /**
-     * 将文件(头像/消息文件)保存到指定目录
-     * @param file 文件
-     * @param fileId 文件id/用户id/群id
-     * @param target 目标目录
-     * @return 文件保存路径
+     * 把上传文件写到目标目录下的临时文件，同时流式计算 MD5，避免上传流读取两遍
      */
-    public static String saveFile(MultipartFile file, Integer fileId, String target) {
-        // 原始文件名
-        String filename = file.getOriginalFilename();
-        if (filename == null) {
-            throw new AppException("文件名为空");
-        }
-        // 判断目录是否存在，不存在就创建
-        File dir = new File(target);
-        if (!dir.exists()) {
-            boolean flag = dir.mkdirs();
-            if (!flag) {
-                log.error("目录创建失败, path: {}", target);
-                throw new AppException("文件保存失败");
+    public static TempFile saveTempFile(MultipartFile file, String target) {
+        ensureDir(target);
+        String dest = target + "/.upload_" + java.util.UUID.randomUUID() + ".tmp";
+        try (java.io.InputStream in = file.getInputStream();
+             java.io.OutputStream out = new java.io.FileOutputStream(dest)) {
+            MessageDigest digest = MessageDigest.getInstance("MD5");
+            byte[] buffer = new byte[8192];
+            int len;
+            while ((len = in.read(buffer)) != -1) {
+                digest.update(buffer, 0, len);
+                out.write(buffer, 0, len);
             }
+            return new TempFile(dest, HexFormat.of().formatHex(digest.digest()));
+        } catch (IOException | NoSuchAlgorithmException e) {
+            log.error("临时文件保存失败, path: {}", dest, e);
+            new File(dest).delete();
+            throw new AppException("文件保存失败");
         }
-        int index = filename.lastIndexOf(".");
-        // 后缀名
-        String ext = "";
-        if (index != -1) {
-            ext = filename.substring(index);
-        }
-        // 目标文件路径
-        String dest = target + "/" + fileId + ext;
+    }
+
+    /**
+     * 将临时文件改名为最终文件（数据库主键确定后调用，同目录移动很快）
+     */
+    public static String targetPath(String target, Integer fileId, String originalFilename) {
+        return target + "/" + fileId + safeExt(originalFilename);
+    }
+
+    public static String moveTempFile(String tempPath, Integer fileId, String target, String originalFilename) {
+        String dest = targetPath(target, fileId, originalFilename);
         try {
-            file.transferTo(new File(dest));
-            log.info("文件保存成功: {}", dest);
+            java.nio.file.Files.move(
+                    java.nio.file.Path.of(tempPath),
+                    java.nio.file.Path.of(dest),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             return dest;
         } catch (IOException e) {
-            log.error("文件保存失败, path: {}", dest, e);
+            log.error("文件移动失败, path: {}", dest, e);
             throw new AppException("文件保存失败");
+        }
+    }
+
+    private static File ensureDir(String target) {
+        File dir = new File(target);
+        if (!dir.exists() && !dir.mkdirs()) {
+            log.error("目录创建失败, path: {}", target);
+            throw new AppException("文件保存失败");
+        }
+        return dir;
+    }
+
+    // 后缀名（只保留字母数字，防止路径穿越）
+    private static String safeExt(String filename) {
+        if (filename == null) {
+            return "";
+        }
+        int index = filename.lastIndexOf(".");
+        if (index == -1) {
+            return "";
+        }
+        String rawExt = filename.substring(index + 1);
+        return rawExt.matches("[A-Za-z0-9]+") ? "." + rawExt : "";
+    }
+
+    /**
+     * 清洗用户上传的文件名：去掉路径分隔符/控制字符，并按长度截断保留扩展名
+     */
+    public static String sanitizeFileName(String filename, int maxLen) {
+        if (filename == null) {
+            return null;
+        }
+        String name = filename.replaceAll("[\\\\/\\p{Cntrl}]", "_").trim();
+        if (name.isEmpty()) {
+            return "file";
+        }
+        if (name.length() <= maxLen) {
+            return name;
+        }
+        int dot = name.lastIndexOf('.');
+        String ext = (dot > 0 && name.length() - dot <= 10) ? name.substring(dot) : "";
+        int keep = Math.max(1, maxLen - ext.length());
+        return name.substring(0, keep) + ext;
+    }
+
+    /**
+     * 校验头像/封面图片格式、大小和尺寸（不写盘），用于在数据库事务提交前先拒绝非法图片
+     */
+    public static void validateAvatar(MultipartFile avatar) {
+        readAvatarImage(avatar);
+    }
+
+    // 读取并校验头像/封面图片，供校验和保存复用同一套限制
+    private static BufferedImage readAvatarImage(MultipartFile avatar) {
+        if (avatar == null || avatar.isEmpty()) {
+            throw new AppException("图片不能为空");
+        }
+        if (avatar.getSize() > AVATAR_MAX_SIZE) {
+            throw new AppException("图片不能大于5MB");
+        }
+        try (javax.imageio.stream.ImageInputStream input = ImageIO.createImageInputStream(avatar.getInputStream())) {
+            if (input == null) {
+                throw new AppException("无法读取图片文件");
+            }
+            java.util.Iterator<javax.imageio.ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) {
+                throw new AppException("无法读取图片文件");
+            }
+            javax.imageio.ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                // 先看尺寸再解码，防止小文件超大分辨率的图片炸弹
+                if (width <= 0 || height <= 0 || width > AVATAR_MAX_DIMENSION || height > AVATAR_MAX_DIMENSION) {
+                    throw new AppException("图片尺寸不能超过" + AVATAR_MAX_DIMENSION + "x" + AVATAR_MAX_DIMENSION);
+                }
+                BufferedImage image = reader.read(0);
+                if (image == null) {
+                    throw new AppException("无法读取图片文件");
+                }
+                return image;
+            } finally {
+                reader.dispose();
+            }
+        } catch (AppException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new AppException("无法读取图片文件");
+        }
+    }
+
+    // 同目录临时文件 + 原子替换，避免写入中断破坏原文件
+    private static void moveReplace(java.nio.file.Path source, java.nio.file.Path target) throws IOException {
+        try {
+            java.nio.file.Files.move(source, target,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            java.nio.file.Files.move(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -111,36 +212,45 @@ public class FileTools {
      * @param target 目标目录
      */
     public static void saveAvatar(MultipartFile avatar, String contactId, String target) {
-        // 校验头像大小
-        validateFileSize(FileTypeEnum.IMAGE, avatar.getSize());
+        BufferedImage image = readAvatarImage(avatar);
+        File dir = ensureDir(target);
+        File tempFile = new File(dir, "." + contactId + "_" + java.util.UUID.randomUUID() + ".tmp");
+        File outputFile = new File(target, contactId + ".jpg");
         try {
-            // 从MultipartFile获取输入流并读取为 BufferedImage
-            BufferedImage image = ImageIO.read(avatar.getInputStream());
-            // 检查图片是否读取成功
-            if (image == null) {
-                throw new AppException("无法读取图片文件");
-            }
-            // 判断目录是否存在，不存在就创建
-            File dir = new File(target);
-            if (!dir.exists()) {
-                boolean flag = dir.mkdirs();
-                if (!flag) {
-                    log.error("头像目录创建失败, path: {}", target);
-                    throw new AppException("文件保存失败");
-                }
-            }
-            // 输出文件
-            File outputFile = new File(target, contactId + ".jpg");
-            // 以jpg格式写入
-            boolean result = ImageIO.write(image, "jpg", outputFile);
+            // 以jpg格式写入临时文件，成功后再替换，失败时保留原头像
+            boolean result = ImageIO.write(image, "jpg", tempFile);
             if (!result) {
                 log.error("头像格式转换失败, path: {}", outputFile.getAbsolutePath());
                 throw new AppException("图片格式转换失败");
             }
+            moveReplace(tempFile.toPath(), outputFile.toPath());
         } catch (IOException e) {
             log.error("更新头像失败", e);
             throw new AppException("更新头像失败");
+        } finally {
+            if (tempFile.exists() && !tempFile.delete()) {
+                log.warn("头像临时文件清理失败, path: {}", tempFile.getAbsolutePath());
+            }
         }
+    }
+
+    // 封面生成专用单线程池 + 有界队列：不占用 HTTP 请求线程，异常流量下也不无限堆积
+    private static final java.util.concurrent.ExecutorService COVER_EXECUTOR =
+            new java.util.concurrent.ThreadPoolExecutor(
+                    1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(100),
+                    r -> {
+                        Thread t = new Thread(r, "video-cover");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    (r, executor) -> log.warn("视频封面任务队列已满，丢弃本次封面生成"));
+
+    /**
+     * 异步生成视频封面（由后台线程执行）
+     */
+    public static void generateCoverAsync(String savePath, Integer fileId, String target) {
+        COVER_EXECUTOR.submit(() -> generateCover(savePath, fileId, target));
     }
 
     /**
@@ -150,22 +260,48 @@ public class FileTools {
      * @param target 目标目录
      */
     public static void generateCover(String savePath, Integer fileId, String target) {
+        String outputPath = target + "/" + fileId + "_cover.jpg";
+        // ffmpeg 依据扩展名选择 muxer，临时文件仍需 .jpg 后缀
+        File tempFile = new File(target, "." + fileId + "_cover_" + java.util.UUID.randomUUID() + ".tmp.jpg");
+        File outputFile = new File(outputPath);
+        boolean moved = false;
         try {
-            String outputPath = target + "/" + fileId + "_cover.jpg";
-            // 封面输出文件
-            File outputFile = new File(outputPath);
-            // 确保父目录存在
-            boolean flag = outputFile.getParentFile().mkdirs();
-            if (!flag) {
+            // 确保父目录存在（目录已存在时 mkdirs 返回 false，不能当失败）
+            File parent = outputFile.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
                 log.error("视频封面目录创建失败, path: {}", target);
                 throw new AppException("文件保存失败");
             }
             String ffmpeg = Loader.load(org.bytedeco.ffmpeg.ffmpeg.class);
-            ProcessBuilder extractBuilder = new ProcessBuilder(ffmpeg, "-i", savePath, "-f", "image2", "-ss", "1", "-frames:v", "1", "-y", outputPath);
-            extractBuilder.inheritIO().start().waitFor();
-            log.info("视频封面生成成功: {}", outputPath);
-        } catch (InterruptedException | IOException e) {
+            // -ss 放在 -i 前快速 seek；不需要读取进程输出，直接丢弃
+            ProcessBuilder extractBuilder = new ProcessBuilder(ffmpeg, "-ss", "1", "-i", savePath,
+                    "-frames:v", "1", "-y", "-loglevel", "error", tempFile.getAbsolutePath());
+            extractBuilder.redirectErrorStream(true);
+            extractBuilder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+            Process process = extractBuilder.start();
+            if (!process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+                log.error("视频封面生成超时，已终止进程, videoPath: {}", savePath);
+                return;
+            }
+            int exitCode = process.exitValue();
+            if (exitCode == 0) {
+                moveReplace(tempFile.toPath(), outputFile.toPath());
+                moved = true;
+                log.info("视频封面生成成功: {}", outputPath);
+            } else {
+                log.error("视频封面生成失败, videoPath: {}, exitCode: {}", savePath, exitCode);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("视频封面生成被中断, videoPath: {}", savePath, e);
+        } catch (IOException e) {
             log.error("视频封面生成失败, videoPath: {}, error:", savePath, e);
+        } finally {
+            if (!moved && tempFile.exists() && !tempFile.delete()) {
+                log.warn("视频封面临时文件清理失败, path: {}", tempFile.getAbsolutePath());
+            }
         }
     }
 }

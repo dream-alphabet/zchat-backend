@@ -19,14 +19,5 @@ public interface IMomentsLikeService extends IService<MomentsLike> {
      * @param postId 动态ID
      * @param userId 用户ID
      */
-    void toggleLike(Integer postId, String userId);
-
-    /**
-     * 查询用户是否已点赞某动态
-     *
-     * @param postId 动态ID
-     * @param userId 用户ID
-     * @return 是否已点赞
-     */
-    boolean hasLiked(Integer postId, String userId);
+    boolean toggleLike(Integer postId, String userId);
 }

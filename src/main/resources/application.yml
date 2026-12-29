@@ -57,8 +57,8 @@ spring:
 
 mybatis-plus:
   configuration:
-    # 控制台打印sql语句日志
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    # 默认不打印 SQL；本地排查时可在 application-dev.yml 覆盖为 org.apache.ibatis.logging.stdout.StdOutImpl
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
 
 # 日志配置
 logging:
@@ -81,7 +81,8 @@ management:
         include: health,info,prometheus
   endpoint:
     health:
-      show-details: always
+      # 不对外暴露组件明细（数据库/磁盘路径等）
+      show-details: never
 
 # 接口文档配置
 springdoc:
@@ -100,3 +101,7 @@ app:
   ws-port: ${app.ws-port}
   # 文件存储目录
   file-folder: ${app.file-folder}
+  # TURN 临时凭证签名密钥（与 coturn --static-auth-secret 一致）
+  turn-secret: ${TURN_SECRET:}
+  # 可信反向代理地址（逗号分隔，docker-compose 固定为 nginx 容器地址；回环始终可信）
+  trusted-proxies: ${APP_TRUSTED_PROXIES:}

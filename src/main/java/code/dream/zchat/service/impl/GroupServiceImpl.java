@@ -14,12 +14,14 @@ import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IGroupService;
 import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.StringTools;
+import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -37,6 +39,7 @@ import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
  * @author dream
  * @since 2026-02-11
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements IGroupService {
@@ -57,17 +60,28 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         if (exists(queryWrapper)) {
             throw new AppException("群名称已存在");
         }
-        // 生成群id
+        // 生成群id（随机ID可能碰撞，撞主键时重试）
         String groupId = StringTools.getGroupId();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (!exists(new LambdaQueryWrapper<Group>().eq(Group::getGroupId, groupId))) {
+                break;
+            }
+            if (attempt == 2) {
+                throw new AppException("创建群聊失败，请重试");
+            }
+            groupId = StringTools.getGroupId();
+        }
         // 当前用户(群主)
         String currId = UserContextUtils.getUser().getUserId();
         // 群公告
         String groupNotice = createGroupReq.getGroupNotice();
-        // 群封面
+        if (groupNotice == null) {
+            groupNotice = "";
+        }
+        // 群封面：事务前先校验图片格式/大小/尺寸，非法封面直接拒绝，避免群创建后才发现失败
         MultipartFile cover = createGroupReq.getCover();
-        // 保存群封面
         if (cover != null) {
-            FileTools.saveAvatar(cover, groupId, appConfigProperties.getFileFolder() + "/" + AVATAR_FOLDER);
+            FileTools.validateAvatar(cover);
         }
         long now = System.currentTimeMillis();
         // 新建群聊
@@ -79,7 +93,12 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         group.setJoinType(JoinTypeEnum.NEED_CHECK.getType());
         group.setStatus(GroupStatusEnum.NORMAL.getStatus());
         group.setCreateTime(now);
-        save(group);
+        try {
+            save(group);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 数据库唯一索引兜底（并发创建同名群）
+            throw new AppException("群名称已存在");
+        }
         // 新增会话
         String sessionId = StringTools.getGroupChatSessionId(groupId);
         ChatSession chatSession = new ChatSession();
@@ -99,11 +118,22 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         userContact.setCreateTime(now);
         userContact.setUpdateTime(now);
         userContactMapper.insert(userContact);
-        channelContextUtils.addToGroup(currId, groupId);
+        final String pushGroupId = groupId;
+        TransactionUtils.afterCommit(() -> {
+            if (cover != null) {
+                try {
+                    FileTools.saveAvatar(cover, pushGroupId, appConfigProperties.getFileFolder() + "/" + AVATAR_FOLDER);
+                } catch (Exception e) {
+                    log.error("保存群封面失败, groupId: {}", pushGroupId, e);
+                }
+            }
+            channelContextUtils.addToGroup(currId, pushGroupId);
+        });
     }
 
     @Override
     public GetGroupSettingsRes getGroupSettings(String groupId) {
+        checkGroupMember(groupId);
         GetGroupSettingsRes res = new GetGroupSettingsRes();
         Group group = getById(groupId);
         // 群聊不存在
@@ -118,13 +148,24 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
 
     @Override
     public List<UserContactRes> searchMember(String groupId, String keywords) {
+        checkGroupMember(groupId);
         return userContactMapper.searchGroupMember(groupId, keywords);
+    }
+
+    // 校验当前用户是群成员，防止越权查看群信息
+    private void checkGroupMember(String groupId) {
+        String currUserId = UserContextUtils.getUser().getUserId();
+        UserContact userContact = userContactMapper.findByUserIdAndContactId(currUserId, groupId);
+        if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+            throw new AppException("您不是该群成员");
+        }
     }
 
     @Override
     @Transactional
     public void dissolve(String groupId) {
-        Group group = getById(groupId);
+        // 锁定群行，和同意入群申请串行，避免向已解散的群加人
+        Group group = baseMapper.selectByIdForUpdate(groupId);
         // 参数校验
         if (group == null) {
             throw new AppException("群聊不存在");
@@ -151,7 +192,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         // 新增一个系统通知("群聊已解散")
         ChatMessageRes res = insertGroupSystemMsg(groupId, sessionId, currUserId, group, "群聊已解散");
         // 通知其他群成员群聊已解散
-        channelContextUtils.dissolveGroup(groupId, res);
+        TransactionUtils.afterCommit(() -> channelContextUtils.dissolveGroup(groupId, res));
         // 这里的策略是暂且保留其他群成员和群聊的好友关系
         // 前端页面会显示群聊已解散，用户可以自行删除群聊
     }
@@ -159,7 +200,8 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     @Override
     @Transactional
     public void updateGroup(String groupId, UpdateGroupReq updateGroupReq) {
-        Group group = getById(groupId);
+        // 与 dissolve/handleApply 使用同一群行锁，避免解散后仍写入群名和系统通知
+        Group group = baseMapper.selectByIdForUpdate(groupId);
         if (group == null || !GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
             throw new AppException("群聊不存在");
         }
@@ -169,26 +211,50 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         }
         String groupName = updateGroupReq.getGroupName();
         String groupNotice = updateGroupReq.getGroupNotice();
+        boolean updateName = !StringTools.isEmpty(groupName);
+        boolean updateNotice = groupNotice != null;
+        if (!updateName && !updateNotice) {
+            throw new AppException("没有需要更新的内容");
+        }
+        // 改名时同样校验群名唯一（与创建保持一致）
+        if (updateName && exists(new LambdaQueryWrapper<Group>()
+                .eq(Group::getGroupName, groupName)
+                .ne(Group::getGroupId, groupId))) {
+            throw new AppException("群名称已存在");
+        }
         LambdaUpdateWrapper<Group> updateWrapper = new LambdaUpdateWrapper<>();
-        updateWrapper.set(!StringTools.isEmpty(groupName), Group::getGroupName, groupName);
-        updateWrapper.set(!StringTools.isEmpty(groupNotice), Group::getGroupNotice, groupNotice);
+        updateWrapper.set(updateName, Group::getGroupName, groupName);
+        if (updateNotice) {
+            updateWrapper.set(Group::getGroupNotice,
+                    StringTools.isEmpty(groupNotice) ? "" : groupNotice);
+        }
         updateWrapper.eq(Group::getGroupId, groupId);
-        update(updateWrapper);
+        try {
+            update(updateWrapper);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 数据库唯一索引兜底（并发改名撞名）
+            throw new AppException("群名称已存在");
+        }
         String sessionId = StringTools.getGroupChatSessionId(groupId);
         List<ChatMessageRes> messageList = new ArrayList<>();
+        // 系统通知里的 contactName 用修改后的新群名
+        if (updateName) {
+            group.setGroupName(groupName);
+        }
         // 新增系统通知：群主修改群名称为xxx
-        if (!StringTools.isEmpty(groupName)) {
+        if (updateName) {
             String messageContent = "群主修改群名称为\"" + groupName + "\"";
             ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, "", group, messageContent);
             messageList.add(msg);
         }
-        // 新增系统通知：群主修改了群公告
-        if (!StringTools.isEmpty(groupNotice)) {
-            ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, "", group, "群主修改了群公告");
+        // 新增系统通知：群主修改或清空了群公告
+        if (updateNotice) {
+            String messageContent = StringTools.isEmpty(groupNotice) ? "群主清空了群公告" : "群主修改了群公告";
+            ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, "", group, messageContent);
             messageList.add(msg);
         }
         // 通知群成员
-        channelContextUtils.updateGroup(groupId, sessionId, groupName, messageList);
+        TransactionUtils.afterCommit(() -> channelContextUtils.updateGroup(groupId, sessionId, groupName, messageList));
     }
 
     // 插入群聊系统通知消息

@@ -25,15 +25,22 @@ public class InitRun implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         try {
-            // 校验数据库连接是否正常
-            dataSource.getConnection();
-            // 启动websocket服务
-            new Thread(nettyWebsocket).start();
-            log.info("web服务启动成功，端口: {}", appConfigProperties.getWebPort());
+            // 校验数据库连接是否正常（连接用完立即归还连接池）
+            try (java.sql.Connection ignored = dataSource.getConnection()) {
+                // 仅做连通性检查
+            }
         } catch (SQLException e) {
-            log.error("数据库配置错误，请检查数据库配置");
+            log.error("数据库配置错误，请检查数据库配置", e);
+            // 启动失败必须让进程退出，交给容器重启，不能带着未初始化的服务继续运行
+            throw new IllegalStateException("数据库连接失败", e);
+        }
+        try {
+            // 同步绑定端口，绑定失败直接终止启动；不阻塞主线程
+            nettyWebsocket.start();
+            log.info("web服务启动成功，端口: {}", appConfigProperties.getWebPort());
         } catch (Exception e) {
             log.error("服务启动失败", e);
+            throw new IllegalStateException("websocket服务启动失败", e);
         }
     }
 }

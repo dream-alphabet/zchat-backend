@@ -37,7 +37,6 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
         // 从请求头中获取token
         String token = request.getHeader(TOKEN_HEADER);
-        log.info("登录校验, token: {}", token);
         boolean allowPass = canAllowPass(handlerMethod);
         // 允许未登录请求，直接放行
         if (allowPass) {
@@ -54,8 +53,8 @@ public class AuthInterceptor implements HandlerInterceptor {
             // 解析userInfo
             User user = JSONUtil.toBean(userInfo, User.class);
             UserContextUtils.setUser(user);
-            // 刷新token有效期
-            redisUtils.refreshToken(user, token);
+            // 刷新token有效期（仅 TTL 不足时写 Redis）
+            redisUtils.refreshTokenIfNeeded(user, token);
             return true;
         } catch (ConvertException e) {
             // 解析登录用户信息失败

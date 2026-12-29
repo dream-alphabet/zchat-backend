@@ -16,7 +16,9 @@ public enum ServerMsgTypeEnum {
     RECALL_MESSAGE("撤回消息", "recallMessage"),
     DISSOLVE_GROUP("群聊已解散", "dissolveGroup"),
     UPDATE_GROUP("修改群聊信息", "updateGroup"),
-    AI_TYPING("机器人输入中", "aiTyping");
+    DELETE_CONTACT("删除联系人/退出群聊", "deleteContact"),
+    AI_TYPING("机器人输入中", "aiTyping"),
+    PROFILE_UPDATE("头像或朋友圈背景更新", "profileUpdate");
 
     private final String desc;
     private final String type;

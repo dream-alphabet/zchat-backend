@@ -1,5 +1,7 @@
 package code.dream.zchat.entity.req.moments;
 
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
@@ -11,6 +13,8 @@ public class AddCommentReq {
     /**
      * 评论内容
      */
+    @NotBlank
+    @Size(max = 600)
     private String content;
 
     /**

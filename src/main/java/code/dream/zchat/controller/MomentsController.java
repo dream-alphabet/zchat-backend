@@ -68,20 +68,20 @@ public class MomentsController {
 
     @PostMapping("/{postId}/like")
     @Operation(summary = "点赞/取消点赞")
-    public Result<String> toggleLike(
+    public Result<Boolean> toggleLike(
             @Parameter(description = "动态ID") @PathVariable("postId") Integer postId) {
         String userId = UserContextUtils.getUser().getUserId();
-        momentsLikeService.toggleLike(postId, userId);
-        return Result.success("操作成功");
+        return Result.success(momentsLikeService.toggleLike(postId, userId));
     }
 
-    @GetMapping("/{postId}/like/status")
-    @Operation(summary = "查询点赞状态")
-    public Result<Boolean> getLikeStatus(
-            @Parameter(description = "动态ID") @PathVariable("postId") Integer postId) {
+    @GetMapping("/{postId}/comments")
+    @Operation(summary = "分页获取动态评论（按时间倒序）")
+    public Result<PageRes<MomentsCommentRes>> getComments(
+            @Parameter(description = "动态ID") @PathVariable("postId") Integer postId,
+            @Parameter(description = "页码", example = "1") @RequestParam(defaultValue = "1") @Min(1) int page,
+            @Parameter(description = "每页条数", example = "50") @RequestParam(defaultValue = "50") @Min(1) @Max(200) int pageSize) {
         String userId = UserContextUtils.getUser().getUserId();
-        boolean liked = momentsLikeService.hasLiked(postId, userId);
-        return Result.success(liked);
+        return Result.success(momentsCommentService.getCommentList(postId, userId, page, pageSize));
     }
 
     @PostMapping("/{postId}/comment")
@@ -94,12 +94,11 @@ public class MomentsController {
         return Result.success(comment);
     }
 
-    @GetMapping("/comment/{commentId}/delete")
-    @Operation(summary = "删除评论（仅动态发布者可操作）")
-    public Result<String> deleteComment(
+    @PostMapping("/comment/{commentId}/delete")
+    @Operation(summary = "删除评论（仅动态发布者可操作），返回实际删除条数")
+    public Result<Integer> deleteComment(
             @Parameter(description = "评论ID") @PathVariable("commentId") Integer commentId) {
         String userId = UserContextUtils.getUser().getUserId();
-        momentsCommentService.deleteComment(commentId, userId);
-        return Result.success("删除成功");
+        return Result.success(momentsCommentService.deleteComment(commentId, userId));
     }
 }

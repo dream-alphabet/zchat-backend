@@ -7,6 +7,7 @@ import code.dream.zchat.entity.req.contact.HandleApplyReq;
 import code.dream.zchat.entity.req.contact.SearchContactReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
 import code.dream.zchat.entity.req.contact.UpdateContactSettingReq;
+import code.dream.zchat.controller.FileController;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
@@ -15,6 +16,7 @@ import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IChatSessionService;
 import code.dream.zchat.service.IUserContactService;
 import code.dream.zchat.utils.StringTools;
+import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -49,6 +51,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
     private final UserContactApplyMapper userContactApplyMapper;
     private final ChatSessionMapper chatSessionMapper;
     private final ChatSessionUserMapper chatSessionUserMapper;
+    private final ChatMessageMapper chatMessageMapper;
     private final ChannelContextUtils channelContextUtils;
     private final IChatSessionService chatSessionService;
 
@@ -71,7 +74,8 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (ROBOT_USER_ID.equals(contactId)) {
             return getRobotContactInfo();
         }
-        User user = userMapper.selectById(contactId);
+        // 支持按 userId 或邮箱查找用户（搜索页允许输入邮箱）
+        User user = userMapper.findByEmailOrUserId(contactId);
         if (user != null) {
             return getUserContactInfo(user);
         }
@@ -123,18 +127,26 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             throw new AppException("您已被该用户拉黑");
         }
         // 如果联系人的加入类型是直接添加，直接添加为联系人
+        Group targetGroup = null;
         if (contactTypeEnum == UserContactTypeEnum.USER) {
             User contact = userMapper.selectById(contactId);
+            if (contact == null) {
+                throw new AppException("用户不存在");
+            }
             if (JoinTypeEnum.DIRECT_ADD.getType().equals(contact.getJoinType())) {
                 addContact(currUserId, contactId, contactTypeEnum.getType(), null, null, null, null);
                 return JoinTypeEnum.DIRECT_ADD.getType();
             }
         } else if (contactTypeEnum == UserContactTypeEnum.GROUP) {
-            Group group = groupMapper.selectById(contactId);
-            if (GroupStatusEnum.DISSOLVE.getStatus().equals(group.getStatus())) {
+            // 锁群行再判断状态，和 dissolve 串行，避免向已解散的群加人或留下申请
+            targetGroup = groupMapper.selectByIdForUpdate(contactId);
+            if (targetGroup == null) {
+                throw new AppException("群聊不存在");
+            }
+            if (GroupStatusEnum.DISSOLVE.getStatus().equals(targetGroup.getStatus())) {
                 throw new AppException("群聊已解散");
             }
-            if (JoinTypeEnum.DIRECT_ADD.getType().equals(group.getJoinType())) {
+            if (JoinTypeEnum.DIRECT_ADD.getType().equals(targetGroup.getJoinType())) {
                 addContact(currUserId, contactId, contactTypeEnum.getType(), null, null, null, null);
                 return JoinTypeEnum.DIRECT_ADD.getType();
             }
@@ -146,30 +158,14 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         UserContactApply existApply = userContactApplyMapper.selectOne(queryWrapper);
         // 如果已经发送过申请，更新信息而不是新增记录
         if (existApply != null) {
-            LambdaUpdateWrapper<UserContactApply> updateWrapper = new LambdaUpdateWrapper<>();
-            // 修改状态为待处理
-            updateWrapper.set(UserContactApply::getStatus, UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
-            // 更新申请信息
-            updateWrapper.set(UserContactApply::getApplyInfo, sendApplyReq.getApplyInfo());
-            updateWrapper.set(UserContactApply::getApplyRemark, sendApplyReq.getApplyRemark());
-            updateWrapper.set(UserContactApply::getApplyPermission, sendApplyReq.getApplyPermission());
-            updateWrapper.set(UserContactApply::getApplyTime, sendTime);
-            updateWrapper.set(UserContactApply::getHandleTime, null);
-            updateWrapper.eq(UserContactApply::getApplyId, existApply.getApplyId());
-            userContactApplyMapper.update(updateWrapper);
-            // 向接收方发送申请消息(只有在之前的申请已经被处理的情况下)
-            if (!UserContactApplyStatusEnum.WAIT_HANDLE.getStatus().equals(existApply.getStatus())) {
-                ContactApplyRes applyRes = userContactApplyMapper.getContactApplyById(existApply.getApplyId());
-                channelContextUtils.sendContactApply(applyRes);
-            }
+            updateExistingApply(existApply, sendApplyReq, sendTime);
         } else {
             // 新增申请
             UserContactApply apply = new UserContactApply();
             apply.setApplyUserId(currUserId);
             // 如果联系人是群聊，接收用户id应该是群主
             if (contactTypeEnum == UserContactTypeEnum.GROUP) {
-                Group group = groupMapper.selectById(contactId);
-                apply.setReceiveUserId(group.getGroupOwnerId());
+                apply.setReceiveUserId(targetGroup.getGroupOwnerId());
             } else if (contactTypeEnum == UserContactTypeEnum.USER) {
                 apply.setReceiveUserId(contactId);
             }
@@ -179,12 +175,41 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             apply.setApplyRemark(sendApplyReq.getApplyRemark());
             apply.setApplyPermission(sendApplyReq.getApplyPermission());
             apply.setApplyTime(sendTime);
-            userContactApplyMapper.insert(apply);
-            // 向接收方发送申请消息
-            ContactApplyRes applyRes = userContactApplyMapper.getContactApplyById(apply.getApplyId());
-            channelContextUtils.sendContactApply(applyRes);
+            try {
+                userContactApplyMapper.insert(apply);
+                // 事务提交后再向接收方发送申请消息
+                ContactApplyRes applyRes = userContactApplyMapper.getContactApplyById(apply.getApplyId());
+                TransactionUtils.afterCommit(() -> channelContextUtils.sendContactApply(applyRes));
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                // 并发重复申请：唯一索引兜底，改为更新已有记录
+                UserContactApply concurrent = userContactApplyMapper.selectOne(queryWrapper);
+                if (concurrent == null) {
+                    throw e;
+                }
+                updateExistingApply(concurrent, sendApplyReq, sendTime);
+            }
         }
         return JoinTypeEnum.NEED_CHECK.getType();
+    }
+
+    // 已存在申请时重新置为待处理并更新申请信息
+    private void updateExistingApply(UserContactApply existApply, SendApplyReq sendApplyReq, long sendTime) {
+        LambdaUpdateWrapper<UserContactApply> updateWrapper = new LambdaUpdateWrapper<>();
+        // 修改状态为待处理
+        updateWrapper.set(UserContactApply::getStatus, UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        // 更新申请信息
+        updateWrapper.set(UserContactApply::getApplyInfo, sendApplyReq.getApplyInfo());
+        updateWrapper.set(UserContactApply::getApplyRemark, sendApplyReq.getApplyRemark());
+        updateWrapper.set(UserContactApply::getApplyPermission, sendApplyReq.getApplyPermission());
+        updateWrapper.set(UserContactApply::getApplyTime, sendTime);
+        updateWrapper.set(UserContactApply::getHandleTime, null);
+        updateWrapper.eq(UserContactApply::getApplyId, existApply.getApplyId());
+        userContactApplyMapper.update(updateWrapper);
+        // 向接收方发送申请消息(只有在之前的申请已经被处理的情况下)
+        if (!UserContactApplyStatusEnum.WAIT_HANDLE.getStatus().equals(existApply.getStatus())) {
+            ContactApplyRes applyRes = userContactApplyMapper.getContactApplyById(existApply.getApplyId());
+            TransactionUtils.afterCommit(() -> channelContextUtils.sendContactApply(applyRes));
+        }
     }
 
     @Override
@@ -223,6 +248,14 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (isUserApply && handlePermission != null && ContactPermissionEnum.getByPermission(handlePermission) == null) {
             throw new AppException("朋友圈权限无效");
         }
+        boolean isGroupApply = Objects.equals(apply.getContactType(), UserContactTypeEnum.GROUP.getType());
+        // 同意群申请前先锁群行并确认群未解散，与解散流程串行（锁顺序固定为 group -> apply，避免死锁）
+        if (isGroupApply && UserContactApplyStatusEnum.AGREE.getStatus().equals(status)) {
+            Group group = groupMapper.selectByIdForUpdate(apply.getContactId());
+            if (group == null || !GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+                throw new AppException("群聊已解散");
+            }
+        }
         // 更新状态
         LambdaUpdateWrapper<UserContactApply> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.set(UserContactApply::getStatus, status);
@@ -230,7 +263,11 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         updateWrapper.set(UserContactApply::getHandleRemark, handleApplyReq.getHandleRemark());
         updateWrapper.set(UserContactApply::getHandlePermission, handleApplyReq.getHandlePermission());
         updateWrapper.eq(UserContactApply::getApplyId, applyId);
-        userContactApplyMapper.update(updateWrapper);
+        // 条件更新：只有仍为待处理状态才会更新成功，防止并发双击重复同意
+        updateWrapper.eq(UserContactApply::getStatus, UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        if (userContactApplyMapper.update(updateWrapper) == 0) {
+            throw new AppException("申请已被处理");
+        }
         // 如果是同意申请，添加联系人关系
         if (UserContactApplyStatusEnum.AGREE.getStatus().equals(status)) {
             Integer contactType = apply.getContactType();
@@ -261,6 +298,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         String keywords = searchContactReq.getKeywords();
         // 要搜索的联系人类型
         Integer contactType = searchContactReq.getContactType();
+        if (contactType != null && UserContactTypeEnum.getByType(contactType) == null) {
+            throw new AppException("联系人类型无效");
+        }
         return userContactMapper.searchContact(userId, keywords, contactType);
     }
 
@@ -280,13 +320,42 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
             throw new AppException("你和对方并不是好友");
         }
+        // 校验类型与联系人真实类型一致，防止好友/群类型错配导致只删单边或退群后仍收推送
+        if (!contactTypeEnum.getType().equals(userContact.getContactType())) {
+            throw new AppException("联系人类型无效");
+        }
+        // 群主不能通过删除联系人退群，否则群会变成没有群主的孤立群
+        if (contactTypeEnum == UserContactTypeEnum.GROUP) {
+            Group group = groupMapper.selectById(contactId);
+            if (group != null && userId.equals(group.getGroupOwnerId())
+                    && GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+                throw new AppException("请先解散群聊");
+            }
+        }
         // 删除会话
         chatSessionUserMapper.deleteSessionUser(userId, contactId);
         userContactMapper.updateUserContactStatus(userId, contactId, UserContactStatusEnum.DELETE.getStatus());
-        // 如果是好友类型，还需要修改另一边
+        // 权限已变化，清理双方的文件鉴权缓存（避免 10 秒内仍可访问对方媒体）
+        FileController.evictUser(userId);
         if (contactTypeEnum == UserContactTypeEnum.USER) {
+            String sessionId = StringTools.getChatSessionId(new String[]{userId, contactId});
+            chatMessageMapper.deleteRecordFileBySessionId(sessionId);
+            chatMessageMapper.deleteBySessionId(sessionId);
+            chatSessionMapper.deleteById(sessionId);
             chatSessionUserMapper.deleteSessionUser(contactId, userId);
             userContactMapper.updateUserContactStatus(contactId, userId, UserContactStatusEnum.BE_DELETED.getStatus());
+            FileController.evictUser(contactId);
+            // 通知双方清理本地联系人和会话（含自己的其他设备）
+            TransactionUtils.afterCommit(() -> {
+                channelContextUtils.sendDeleteContact(userId, contactId, contactType);
+                channelContextUtils.sendDeleteContact(contactId, userId, contactType);
+            });
+        } else {
+            // 退出群聊：事务提交后再从内存群推送组移除，避免回滚后收不到群消息
+            TransactionUtils.afterCommit(() -> {
+                channelContextUtils.removeFromGroup(userId, contactId);
+                channelContextUtils.sendDeleteContact(userId, contactId, contactType);
+            });
         }
     }
 
@@ -319,14 +388,15 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             throw new AppException("朋友圈权限无效");
         }
         LambdaUpdateWrapper<UserContact> updateWrapper = new LambdaUpdateWrapper<>();
-        // 如果备注不为空
-        if (!StringTools.isEmpty(remark)) {
-            updateWrapper.set(UserContact::getRemark, remark);
+        // 备注传空字符串表示清空，null 表示本次不修改
+        if (remark != null) {
+            updateWrapper.set(UserContact::getRemark, StringTools.isEmpty(remark) ? null : remark);
         }
-        // 如果设置了在群聊中的昵称
+        // 群昵称：null 表示本次不修改，空字符串表示清空
         if (UserContactTypeEnum.GROUP.getType().equals(userContact.getContactType())
-                && !StringTools.isEmpty(groupNickname)) {
-            updateWrapper.set(UserContact::getGroupNickname, groupNickname);
+                && groupNickname != null) {
+            updateWrapper.set(UserContact::getGroupNickname,
+                    StringTools.isEmpty(groupNickname) ? null : groupNickname);
         }
         // 消息免打扰（好友和群聊通用）
         if (disturb != null) {
@@ -344,6 +414,10 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         updateWrapper.eq(UserContact::getUserId, currUserId);
         updateWrapper.eq(UserContact::getContactId, contactId);
         update(updateWrapper);
+        // 朋友圈权限变化后清理对方的文件鉴权缓存，避免 10 秒内仍能访问旧权限媒体
+        if (permission != null) {
+            FileController.evictUser(contactId);
+        }
     }
 
     // 添加机器人好友
@@ -369,13 +443,11 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (!StringTools.isEmpty(applyRemark)) {
             userContact.setRemark(applyRemark);
         }
-        userContact.setPermission(applyPermission);
+        userContact.setPermission(applyPermission == null
+                ? ContactPermissionEnum.ALLOW_MOMENTS.getPermission() : applyPermission);
         userContact.setCreateTime(now);
         userContact.setUpdateTime(now);
-        // 如果为0说明是第一次添加为好友，大于0说明之前有添加过
-        if (updateStatus(userContact) <= 0) {
-            userContactMapper.insert(userContact);
-        }
+        upsertContact(userContact);
         // 如果是好友类型，则两边都需要添加联系人
         if (UserContactTypeEnum.USER.getType().equals(contactType)) {
             userContact = new UserContact();
@@ -386,12 +458,11 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             if (!StringTools.isEmpty(handleRemark)) {
                 userContact.setRemark(handleRemark);
             }
-            userContact.setPermission(handlePermission);
+            userContact.setPermission(handlePermission == null
+                    ? ContactPermissionEnum.ALLOW_MOMENTS.getPermission() : handlePermission);
             userContact.setCreateTime(now);
             userContact.setUpdateTime(now);
-            if (updateStatus(userContact) <= 0) {
-                userContactMapper.insert(userContact);
-            }
+            upsertContact(userContact);
         }
         // 会话id
         String sessionId = "";
@@ -410,28 +481,44 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (dbSession == null) {
             ChatSession session = new ChatSession();
             session.setSessionId(sessionId);
-            chatSessionMapper.insert(session);
+            try {
+                chatSessionMapper.insert(session);
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                // 并发添加同一对好友时另一个事务已创建会话，忽略
+            }
         }
-        // 添加用户和会话的关系
+        // 添加用户和会话的关系（先删后插，避免重复加好友时主键冲突）
+        chatSessionUserMapper.deleteSessionUser(applyUserId, contactId);
         ChatSessionUser applySessionUser = new ChatSessionUser();
         applySessionUser.setUserId(applyUserId);
         applySessionUser.setContactId(contactId);
         applySessionUser.setSessionId(sessionId);
-        chatSessionUserMapper.insert(applySessionUser);
+        try {
+            chatSessionUserMapper.insert(applySessionUser);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 并发直接添加同一联系人时另一请求已插入，忽略
+        }
         User applyUser = userMapper.selectById(applyUserId);
         if (UserContactTypeEnum.USER.getType().equals(contactType)) {
+            chatSessionUserMapper.deleteSessionUser(contactId, applyUserId);
             ChatSessionUser receiveSessionUser = new ChatSessionUser();
             receiveSessionUser.setUserId(contactId);
             receiveSessionUser.setContactId(applyUserId);
             receiveSessionUser.setSessionId(sessionId);
-            chatSessionUserMapper.insert(receiveSessionUser);
+            try {
+                chatSessionUserMapper.insert(receiveSessionUser);
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                // 并发直接添加同一联系人时另一请求已插入，忽略
+            }
         }
-        // 如果是群聊，将用户加入ChannelGroup
+        // 如果是群聊，事务提交后再加入ChannelGroup
         if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
-            channelContextUtils.addToGroup(applyUserId, contactId);
+            TransactionUtils.afterCommit(() -> channelContextUtils.addToGroup(applyUserId, contactId));
         }
-        // 向申请方发送添加成功消息
-        channelContextUtils.sendAddContact(applyUserId, contactId, contactType, sessionId);
+        // 事务提交后再向申请方推送添加成功消息
+        final String pushSessionId = sessionId;
+        TransactionUtils.afterCommit(() ->
+                channelContextUtils.sendAddContact(applyUserId, contactId, contactType, pushSessionId));
         // 发送打招呼消息
         // 是单聊
         if (UserContactTypeEnum.USER.getType().equals(contactType)) {
@@ -454,17 +541,27 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         }
     }
 
-    // 更新联系人状态
-    // 备注/权限仅在非空时覆盖，避免清掉用户已有的设置（如拉黑后解除好友）
-    private int updateStatus(UserContact userContact) {
+    // 新增或更新联系人（重新加好友时清空旧备注/权限，避免残留）
+    private void upsertContact(UserContact userContact) {
         LambdaUpdateWrapper<UserContact> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.set(UserContact::getStatus, userContact.getStatus());
-        updateWrapper.set(userContact.getRemark() != null, UserContact::getRemark, userContact.getRemark());
-        updateWrapper.set(userContact.getPermission() != null, UserContact::getPermission, userContact.getPermission());
+        updateWrapper.set(UserContact::getRemark, userContact.getRemark());
+        updateWrapper.set(UserContact::getPermission, userContact.getPermission() == null
+                ? ContactPermissionEnum.ALLOW_MOMENTS.getPermission() : userContact.getPermission());
+        // 重新添加/重新入群时更新为本次加入时间，用于限制群聊历史可见范围
+        updateWrapper.set(UserContact::getCreateTime, userContact.getCreateTime());
         updateWrapper.set(UserContact::getUpdateTime, userContact.getUpdateTime());
         updateWrapper.eq(UserContact::getUserId, userContact.getUserId());
         updateWrapper.eq(UserContact::getContactId, userContact.getContactId());
-        return userContactMapper.update(updateWrapper);
+        if (userContactMapper.update(updateWrapper) > 0) {
+            return;
+        }
+        try {
+            userContactMapper.insert(userContact);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 并发下另一请求已插入，改为更新
+            userContactMapper.update(updateWrapper);
+        }
     }
 
     // 机器人联系人信息(机器人没有用户表记录)

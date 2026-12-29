@@ -16,27 +16,30 @@ import code.dream.zchat.entity.req.moments.PublishMomentsReq;
 import code.dream.zchat.entity.req.moments.UpdateBackgroundReq;
 import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.moments.MomentsCommentRes;
+import code.dream.zchat.entity.res.moments.MomentsPostCountRes;
 import code.dream.zchat.entity.res.moments.MomentsPostRes;
 import code.dream.zchat.entity.res.moments.MomentsTimelineRes;
 import code.dream.zchat.exception.AppException;
-import code.dream.zchat.mapper.ChatFileMapper;
 import code.dream.zchat.mapper.MomentsCommentMapper;
 import code.dream.zchat.mapper.MomentsLikeMapper;
 import code.dream.zchat.mapper.MomentsMediaMapper;
 import code.dream.zchat.mapper.MomentsPostMapper;
 import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.mapper.UserMapper;
+import code.dream.zchat.service.ChatFileService;
 import code.dream.zchat.service.IMomentsPostService;
 import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
+import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -56,16 +59,21 @@ import static code.dream.zchat.constants.Constants.MOMENTS_FOLDER;
 @Service
 @RequiredArgsConstructor
 public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, MomentsPost> implements IMomentsPostService {
-    private final ChatFileMapper chatFileMapper;
+    private final ChatFileService chatFileService;
     private final MomentsMediaMapper momentsMediaMapper;
     private final MomentsLikeMapper momentsLikeMapper;
     private final MomentsCommentMapper momentsCommentMapper;
     private final UserMapper userMapper;
     private final UserContactMapper userContactMapper;
     private final AppConfigProperties appConfigProperties;
+    private final ChannelContextUtils channelContextUtils;
+    private final TransactionTemplate transactionTemplate;
+
+    // 时间线每条动态最多返回的点赞/评论数，超出部分不随列表一次性下发
+    private static final int TIMELINE_LIKE_LIMIT = 200;
+    private static final int TIMELINE_COMMENT_LIMIT = 50;
 
     @Override
-    @Transactional
     public MomentsPostRes publish(PublishMomentsReq req) {
         User currUser = UserContextUtils.getUser();
         String userId = currUser.getUserId();
@@ -77,58 +85,105 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
             throw new AppException("内容不能为空");
         }
 
+        // 可见用户校验先于图片落盘，非法请求不写临时文件
+        Integer visibleType = req.getVisibleType() == null ? 0 : req.getVisibleType();
+        String visibleUsers = resolveVisibleUsers(req, visibleType, userId);
+        // 大文件在事务外落临时文件并算哈希，避免磁盘 IO 占用数据库连接
+        List<ChatFileService.PreparedFile> preparedFiles = new ArrayList<>();
+        try {
+            if (files != null && !files.isEmpty()) {
+                for (MultipartFile file : files) {
+                    if (file == null || file.isEmpty()) {
+                        throw new AppException("文件为空");
+                    }
+                    if (file.getOriginalFilename() == null) {
+                        throw new AppException("文件名为空");
+                    }
+                    String filename = FileTools.sanitizeFileName(file.getOriginalFilename(), 200);
+                    FileTypeEnum fileType = FileTypeEnum.getByExt(filename);
+                    if (fileType == FileTypeEnum.FILE) {
+                        throw new AppException("不支持的文件类型");
+                    }
+                    // 客户端目前只支持发布图片；视频入口补齐前先在后端拒绝，避免出现半成品数据
+                    if (fileType == FileTypeEnum.VIDEO) {
+                        throw new AppException("暂不支持发布视频");
+                    }
+                    FileTools.validateFileSize(fileType, file.getSize());
+                    preparedFiles.add(chatFileService.prepare(file, fileType, MOMENTS_FOLDER));
+                }
+            }
+            return transactionTemplate.execute(status ->
+                    doPublish(userId, content, visibleType, visibleUsers, preparedFiles));
+        } finally {
+            for (ChatFileService.PreparedFile preparedFile : preparedFiles) {
+                chatFileService.discard(preparedFile);
+            }
+        }
+    }
+
+    // 校验并解析 visibleUsers，避免在事务或文件预处理之后才发现参数非法
+    private String resolveVisibleUsers(PublishMomentsReq req, Integer visibleType, String userId) {
+        String visibleUsers = null;
+        if (req.getVisibleUsers() != null && req.getVisibleUsers().length() > 20000) {
+            throw new AppException("可见用户列表过长");
+        }
+        if (visibleType == 2 || visibleType == 3) {
+            visibleUsers = req.getVisibleUsers();
+            if (StringTools.isEmpty(visibleUsers) || visibleUsers.length() > 20000) {
+                throw new AppException("可见用户列表无效");
+            }
+            java.util.List<String> ids;
+            try {
+                ids = cn.hutool.json.JSONUtil.parseArray(visibleUsers).toList(String.class);
+            } catch (Exception e) {
+                throw new AppException("可见用户列表无效");
+            }
+            if (ids.size() > 1000) {
+                throw new AppException("可见用户列表过长");
+            }
+            if (ids.contains(userId)) {
+                throw new AppException("可见用户不能包含自己");
+            }
+            if (!ids.isEmpty()) {
+                long count = userMapper.selectCount(
+                        new LambdaQueryWrapper<User>().in(User::getUserId, ids));
+                if (count != ids.stream().distinct().count()) {
+                    throw new AppException("可见用户不存在");
+                }
+            }
+        }
+        return visibleUsers;
+    }
+
+    private MomentsPostRes doPublish(String userId, String content, Integer visibleType,
+                                     String visibleUsers, List<ChatFileService.PreparedFile> preparedFiles) {
         // 插入动态
         MomentsPost post = new MomentsPost();
         post.setUserId(userId);
         post.setContent(content);
-        post.setVisibleType(req.getVisibleType());
-        post.setVisibleUsers(req.getVisibleUsers());
+        post.setVisibleType(visibleType);
+        post.setVisibleUsers(visibleUsers);
+        post.setCreateTime(LocalDateTime.now());
         baseMapper.insert(post);
 
         // 处理媒体文件
         List<MomentsMedia> mediaList = new ArrayList<>();
-        if (files != null && !files.isEmpty()) {
-            for (int i = 0; i < files.size(); i++) {
-                MultipartFile file = files.get(i);
-                if (file == null || file.isEmpty()) {
-                    throw new AppException("文件为空");
-                }
-                // 校验文件类型（仅支持图片和视频）
-                String filename = file.getOriginalFilename();
-                if (filename == null) {
-                    throw new AppException("文件名为空");
-                }
-                FileTypeEnum fileType = FileTypeEnum.getByExt(filename);
-                if (fileType == FileTypeEnum.FILE) {
-                    throw new AppException("不支持的文件类型");
-                }
-                // 校验文件大小
-                FileTools.validateFileSize(fileType, file.getSize());
-                // 计算文件哈希并去重
-                String fileHash = FileTools.getFileHash(file);
-                long fileSize = file.getSize();
-                ChatFile chatFile = chatFileMapper.getByHashAndSize(fileHash, fileSize);
-                if (chatFile == null) {
-                    chatFile = new ChatFile();
-                    chatFile.setFileHash(fileHash);
-                    chatFile.setFileSize(fileSize);
-                    chatFile.setFileType(fileType.getType());
-                    chatFileMapper.insert(chatFile);
-                    // 保存文件到磁盘
-                    FileTools.saveFile(file, chatFile.getId(), appConfigProperties.getFileFolder() + "/" + MOMENTS_FOLDER);
-                }
+        for (int i = 0; i < preparedFiles.size(); i++) {
+            ChatFileService.PreparedFile preparedFile = preparedFiles.get(i);
+            String filename = FileTools.sanitizeFileName(preparedFile.originalFilename(), 200);
+            // 去重并落盘（回滚时自动删除新文件）
+            ChatFile chatFile = chatFileService.savePrepared(preparedFile);
 
-                // 插入媒体记录
-                MomentsMedia media = new MomentsMedia();
-                media.setPostId(post.getId());
-                media.setUserId(userId);
-                media.setMediaType(fileType == FileTypeEnum.IMAGE ? 1 : 2);
-                media.setFileId(chatFile.getId());
-                media.setFileName(filename);
-                media.setSortOrder(i);
-                momentsMediaMapper.insert(media);
-                mediaList.add(media);
-            }
+            // 插入媒体记录
+            MomentsMedia media = new MomentsMedia();
+            media.setPostId(post.getId());
+            media.setUserId(userId);
+            media.setMediaType(preparedFile.fileType() == FileTypeEnum.IMAGE ? 1 : 2);
+            media.setFileId(chatFile.getId());
+            media.setFileName(filename);
+            media.setSortOrder(i);
+            momentsMediaMapper.insert(media);
+            mediaList.add(media);
         }
 
         // 组装响应
@@ -151,43 +206,25 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         User currUser = UserContextUtils.getUser();
         String currentUserId = currUser.getUserId();
 
-        // 获取好友列表（user_contact中status=1且contact_type=0）
-        // 仅聊天是单向的：好友设置了我为仅聊天（好友不让我看他的朋友圈），时间线里不显示他的动态；
-        // 我设置好友仅聊天只影响对方看我的，不影响我看对方的
-        List<UserContact> friends = userContactMapper.selectList(
-                new LambdaQueryWrapper<UserContact>()
-                        .eq(UserContact::getUserId, currentUserId)
-                        .eq(UserContact::getContactType, 0)
-                        .eq(UserContact::getStatus, 1)
-        );
-        List<String> userIds = new ArrayList<>();
-        for (UserContact friend : friends) {
-            // 对方是否允许我看他的朋友圈（对方设置了我仅聊天则不显示）
-            UserContact reverse = userContactMapper.findByUserIdAndContactId(friend.getContactId(), currentUserId);
-            if (reverse != null && ContactPermissionEnum.ONLY_CHAT.getPermission().equals(reverse.getPermission())) {
-                continue;
-            }
-            userIds.add(friend.getContactId());
-        }
-        userIds.add(currentUserId); // 包含自己
-
-        // SQL层已做可见性过滤，直接用标准分页
-        int offset = (page - 1) * pageSize;
-        List<MomentsTimelineRes> postList = baseMapper.getTimeline(userIds, currentUserId, offset, pageSize);
+        // 好友与权限过滤在 SQL 内完成（见 MomentsPostMapper.getTimeline），避免好友数过多时 IN 参数膨胀或截断
+        // SQL层已做可见性过滤，直接用标准分页（long 防止大页码 int 溢出）
+        long offset = (long) (page - 1) * pageSize;
+        List<MomentsTimelineRes> postList = baseMapper.getTimeline(currentUserId, offset, pageSize);
 
         // 查询总数（同样条件）
-        long total = baseMapper.getTimelineCount(userIds, currentUserId);
-        long pages = (total + pageSize - 1) / pageSize;
+        long total = baseMapper.getTimelineCount(currentUserId);
 
-        // 为每条动态加载媒体、点赞、评论
-        for (MomentsTimelineRes post : postList) {
-            fillPostDetails(post, currentUserId);
-        }
+        // 为每条动态批量加载媒体、点赞、评论
+        fillPostDetailsBatch(postList, currentUserId);
+        return buildPageRes(postList, total, pageSize);
+    }
 
+    // 组装分页响应
+    private PageRes<MomentsTimelineRes> buildPageRes(List<MomentsTimelineRes> postList, long total, int pageSize) {
         PageRes<MomentsTimelineRes> res = new PageRes<>();
         res.setList(postList);
         res.setTotal((int) total);
-        res.setPages((int) pages);
+        res.setPages((int) ((total + pageSize - 1) / pageSize));
         return res;
     }
 
@@ -210,20 +247,12 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
             }
         }
 
-        int offset = (page - 1) * pageSize;
+        long offset = (long) (page - 1) * pageSize;
         List<MomentsTimelineRes> postList = baseMapper.getUserTimeline(targetUserId, currentUserId, offset, pageSize);
         long total = baseMapper.getUserTimelineCount(targetUserId, currentUserId);
-        long pages = (total + pageSize - 1) / pageSize;
 
-        for (MomentsTimelineRes post : postList) {
-            fillPostDetails(post, currentUserId);
-        }
-
-        PageRes<MomentsTimelineRes> res = new PageRes<>();
-        res.setList(postList);
-        res.setTotal((int) total);
-        res.setPages((int) pages);
-        return res;
+        fillPostDetailsBatch(postList, currentUserId);
+        return buildPageRes(postList, total, pageSize);
     }
 
     @Override
@@ -232,6 +261,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         String userId = currUser.getUserId();
         // 保存背景图片（转jpg，按userId命名）
         FileTools.saveAvatar(req.getBackground(), userId, appConfigProperties.getFileFolder() + "/" + MOMENTS_BACKGROUND_FOLDER);
+        channelContextUtils.broadcastProfileUpdate(userId);
     }
 
     /**
@@ -246,60 +276,95 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
     }
 
     /**
-     * 填充动态详情：媒体、点赞、评论
+     * 批量填充动态详情：媒体、点赞、评论（批量 IN 查询 + 窗口函数/计数，避免 N+1 与整表搬运）
      */
-    private void fillPostDetails(MomentsTimelineRes post, String currentUserId) {
-        Integer postId = post.getPostId();
-
-        // 加载媒体列表
-        List<MomentsMedia> mediaList = momentsMediaMapper.selectList(
-                new LambdaQueryWrapper<MomentsMedia>()
-                        .eq(MomentsMedia::getPostId, postId)
-                        .orderByAsc(MomentsMedia::getSortOrder)
-        );
-        List<MomentsTimelineRes.MomentsMediaRes> mediaResList = new ArrayList<>();
-        for (MomentsMedia media : mediaList) {
-            MomentsTimelineRes.MomentsMediaRes m = new MomentsTimelineRes.MomentsMediaRes();
-            m.setMediaType(media.getMediaType());
-            m.setFileId(media.getFileId());
-            m.setFileName(media.getFileName());
-            m.setSortOrder(media.getSortOrder());
-            mediaResList.add(m);
+    private void fillPostDetailsBatch(List<MomentsTimelineRes> posts, String currentUserId) {
+        if (posts == null || posts.isEmpty()) {
+            return;
         }
-        post.setMediaList(mediaResList);
-
-        // 加载点赞列表
-        List<MomentsLike> likes = momentsLikeMapper.selectList(
+        List<Integer> postIds = posts.stream().map(MomentsTimelineRes::getPostId).toList();
+        Map<Integer, List<MomentsMedia>> mediaByPost = momentsMediaMapper.selectList(
+                new LambdaQueryWrapper<MomentsMedia>()
+                        .in(MomentsMedia::getPostId, postIds)
+                        .orderByAsc(MomentsMedia::getSortOrder)
+        ).stream().collect(Collectors.groupingBy(MomentsMedia::getPostId));
+        List<MomentsLike> allLikes = momentsLikeMapper.selectTimelineLikes(postIds, TIMELINE_LIKE_LIMIT);
+        List<MomentsComment> allComments = momentsCommentMapper.selectTimelineComments(postIds, TIMELINE_COMMENT_LIMIT);
+        if (allLikes == null) {
+            allLikes = List.of();
+        }
+        if (allComments == null) {
+            allComments = List.of();
+        }
+        Map<Integer, List<MomentsLike>> likesByPost = allLikes.stream()
+                .collect(Collectors.groupingBy(MomentsLike::getPostId));
+        Map<Integer, List<MomentsComment>> commentsByPost = allComments.stream()
+                .collect(Collectors.groupingBy(MomentsComment::getPostId));
+        Map<Integer, Long> likeCountMap = toCountMap(momentsLikeMapper.countByPostIds(postIds));
+        Map<Integer, Long> commentCountMap = toCountMap(momentsCommentMapper.countByPostIds(postIds));
+        // 一次查出当前用户在本页动态里点赞过的动态
+        List<MomentsLike> myLikes = momentsLikeMapper.selectList(
                 new LambdaQueryWrapper<MomentsLike>()
-                        .eq(MomentsLike::getPostId, postId)
+                        .in(MomentsLike::getPostId, postIds)
+                        .eq(MomentsLike::getUserId, currentUserId)
         );
-        List<String> likeUserIds = likes.stream()
-                .map(MomentsLike::getUserId)
-                .collect(Collectors.toList());
-        Map<String, String> userNicknameMap = getUserNicknameMap(likeUserIds);
-        List<MomentsTimelineRes.MomentsLikeRes> likeResList = new ArrayList<>();
-        boolean likedByCurrentUser = false;
-        for (MomentsLike like : likes) {
-            MomentsTimelineRes.MomentsLikeRes likeRes = new MomentsTimelineRes.MomentsLikeRes();
-            likeRes.setUserId(like.getUserId());
-            likeRes.setNickname(userNicknameMap.getOrDefault(like.getUserId(), "未知用户"));
-            likeResList.add(likeRes);
-            if (like.getUserId().equals(currentUserId)) {
-                likedByCurrentUser = true;
+        java.util.Set<Integer> likedPostIds = myLikes == null ? java.util.Set.of() : myLikes.stream()
+                .map(MomentsLike::getPostId).collect(Collectors.toSet());
+
+        // 一次查出所有相关用户昵称
+        java.util.Set<String> allUserIds = new java.util.HashSet<>();
+        likesByPost.values().forEach(likes -> likes.forEach(l -> allUserIds.add(l.getUserId())));
+        commentsByPost.values().forEach(comments -> comments.forEach(c -> {
+            allUserIds.add(c.getUserId());
+            if (c.getReplyToUserId() != null && !c.getReplyToUserId().isEmpty()) {
+                allUserIds.add(c.getReplyToUserId());
+            }
+        }));
+        Map<String, String> userNicknameMap = getUserNicknameMap(new ArrayList<>(allUserIds));
+
+        for (MomentsTimelineRes post : posts) {
+            Integer postId = post.getPostId();
+            List<MomentsMedia> mediaList = mediaByPost.getOrDefault(postId, List.of());
+            List<MomentsTimelineRes.MomentsMediaRes> mediaResList = new ArrayList<>();
+            for (MomentsMedia media : mediaList) {
+                MomentsTimelineRes.MomentsMediaRes m = new MomentsTimelineRes.MomentsMediaRes();
+                m.setMediaType(media.getMediaType());
+                m.setFileId(media.getFileId());
+                m.setFileName(media.getFileName());
+                m.setSortOrder(media.getSortOrder());
+                mediaResList.add(m);
+            }
+            post.setMediaList(mediaResList);
+
+            List<MomentsLike> likes = likesByPost.getOrDefault(postId, List.of());
+            List<MomentsTimelineRes.MomentsLikeRes> likeResList = new ArrayList<>();
+            for (MomentsLike like : likes) {
+                MomentsTimelineRes.MomentsLikeRes likeRes = new MomentsTimelineRes.MomentsLikeRes();
+                likeRes.setUserId(like.getUserId());
+                likeRes.setNickname(userNicknameMap.getOrDefault(like.getUserId(), "未知用户"));
+                likeResList.add(likeRes);
+            }
+            post.setLikeList(likeResList);
+            post.setLikeCount(likeCountMap.getOrDefault(postId, (long) likeResList.size()));
+            post.setLiked(likedPostIds.contains(postId));
+
+            List<MomentsComment> comments = commentsByPost.getOrDefault(postId, List.of());
+            List<MomentsCommentRes> commentResList = buildCommentList(comments, userNicknameMap);
+            post.setCommentList(commentResList);
+            post.setCommentCount(commentCountMap.getOrDefault(postId, (long) commentResList.size()));
+        }
+    }
+
+    private Map<Integer, Long> toCountMap(List<MomentsPostCountRes> counts) {
+        Map<Integer, Long> map = new java.util.HashMap<>();
+        if (counts != null) {
+            for (MomentsPostCountRes count : counts) {
+                if (count != null && count.getPostId() != null && count.getTotal() != null) {
+                    map.put(count.getPostId(), count.getTotal());
+                }
             }
         }
-        post.setLikeList(likeResList);
-        post.setLiked(likedByCurrentUser);
-
-        // 加载评论列表
-        List<MomentsComment> comments = momentsCommentMapper.selectList(
-                new LambdaQueryWrapper<MomentsComment>()
-                        .eq(MomentsComment::getPostId, postId)
-                        .eq(MomentsComment::getStatus, 0)
-                        .orderByAsc(MomentsComment::getCreateTime)
-        );
-        List<MomentsCommentRes> commentResList = buildCommentList(comments);
-        post.setCommentList(commentResList);
+        return map;
     }
 
     /**
@@ -317,23 +382,10 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
     /**
      * 构建评论列表（扁平化，包含子评论）
      */
-    private List<MomentsCommentRes> buildCommentList(List<MomentsComment> comments) {
+    private List<MomentsCommentRes> buildCommentList(List<MomentsComment> comments, Map<String, String> nicknameMap) {
         if (comments == null || comments.isEmpty()) {
             return List.of();
         }
-        // 收集所有需要查询的用户ID
-        List<String> userIds = comments.stream()
-                .map(MomentsComment::getUserId)
-                .distinct()
-                .collect(Collectors.toList());
-        List<String> replyToUserIds = comments.stream()
-                .map(MomentsComment::getReplyToUserId)
-                .filter(id -> id != null && !id.isEmpty())
-                .distinct()
-                .toList();
-        userIds.addAll(replyToUserIds);
-        Map<String, String> nicknameMap = getUserNicknameMap(userIds);
-
         List<MomentsCommentRes> result = new ArrayList<>();
         for (MomentsComment comment : comments) {
             MomentsCommentRes res = new MomentsCommentRes();

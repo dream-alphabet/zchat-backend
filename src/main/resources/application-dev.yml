@@ -1,13 +1,13 @@
 # 数据库相关配置
 db:
   url: jdbc:mysql://192.168.200.130:3306/zchat?useUnicode=true&characterEncoding=utf8&connectionCollation=utf8mb4_0900_ai_ci&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
-  username: root
-  password: root
+  username: ${DB_USERNAME}
+  password: ${DB_PASSWORD}
 # redis配置
 redis:
   host: 192.168.200.130
   port: 6379
-  password: 239856
+  password: ${REDIS_PASSWORD}
 # ai相关配置(这里使用小米mimo-v2.5, 支持多模态)
 ai:
   base-url: https://api.xiaomimimo.com

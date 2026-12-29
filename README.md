@@ -43,8 +43,12 @@
 #    执行 部署/init.sql；或使用 docker 启动依赖：
 #    cd 部署 && docker compose up -d mysql redis
 
-# 2. 修改数据库/Redis 配置
-#    src/main/resources/application-dev.yml 中的 db.* 和 redis.*
+# 2. 配置环境变量（application-dev.yml 从环境变量读取凭据，缺失会启动失败）
+#    需要：DB_USERNAME、DB_PASSWORD、REDIS_PASSWORD、MIMO_API_KEY
+#    数据库/Redis 地址默认连 application-dev.yml 中的 192.168.200.130，可在该文件调整
+#    DB_USERNAME 使用应用账号（部署 Compose 默认 zchat，不要再用 root）
+#    Windows:   set DB_USERNAME=zchat && set DB_PASSWORD=your_app_pwd && set REDIS_PASSWORD=your_pwd
+#    Linux/mac: export DB_USERNAME=zchat DB_PASSWORD=your_app_pwd REDIS_PASSWORD=your_pwd
 
 # 3. 配置 AI Key（环境变量方式，不硬编码）
 #    Windows:   set MIMO_API_KEY=your_key
@@ -56,7 +60,7 @@ mvn spring-boot:run
 
 启动后：
 
-- HTTP 服务：`http://localhost:8080`（`/api` 前缀）
+- HTTP 服务：`http://localhost:8080`（Controller 路径不带 `/api`；经 nginx 代理访问才是 `/api` 前缀）
 - WebSocket：`ws://localhost:8081/ws?token=登录token`（实时消息推送）
 - 接口文档：`http://localhost:8080/doc.html`（Knife4j）
 
@@ -76,16 +80,46 @@ mvn spring-boot:run
 
 `部署/` 目录提供了完整的部署编排：
 
-- **docker-compose.yml**：MySQL、Redis、Coturn（TURN 服务器）
+- **docker-compose.yml**：MySQL、Redis、Coturn（TURN 服务器）、nginx
 - **nginx.conf**：静态文件服务 + API 反向代理
 - **prometheus.yml / Grafana**：监控采集与看板
 - **turnserver.conf**：WebRTC 通话中继（**需公网可访问的 IP/域名**，局域网内不可用）
+
+启动前必须准备 nginx 的 TLS 证书和私钥（仓库只带 `certs/zchat.crt`，私钥不入库）：
+
+```bash
+cd 部署
+sh init-certs.sh "IP:192.168.1.10,DNS:zchat.local"   # 已存在 certs/zchat.key 时跳过；也可手动复制生产私钥
+docker compose up -d
+```
+
+未提供 `certs/zchat.key` 时 nginx 会启动失败，`init-certs.sh` 会在启动前生成自签证书或给出明确提示。
+
+已有数据卷升级时，MySQL 不会因 `MYSQL_USER` 变化自动补建应用账号，需要先重启 mysql 再执行一次幂等脚本（读取 `.env`）：
+
+```bash
+docker compose up -d mysql
+sh ensure-mysql-app-user.sh
+```
+
+如果是从旧版本升级，同时执行群状态默认值迁移脚本 `migrate_group_status_default.sql`。
+
+## 测试
+
+```bash
+mvn test
+# 真实 MySQL Mapper 集成测试（默认跳过），连接已有 MySQL 并自动回滚测试数据
+ZCHAT_MYSQL_TEST_URL="jdbc:mysql://localhost:3306/zchat?useSSL=false&allowPublicKeyRetrieval=true" \
+ZCHAT_MYSQL_TEST_USER=root ZCHAT_MYSQL_TEST_PASSWORD=your_pwd mvn test
+```
+
+CI 或本地可用 `部署/docker-compose.yml` 里的 MySQL 设置上述环境变量，让文件鉴权、朋友圈可见性等 SQL 在真实数据库上验证。
 
 ## 注意事项
 
 - **消息内容上限 2000 字**（`chat_message.message_content` / `chat_session.last_message` 为 `varchar(2000)`），AI 回复超长会自动截断；MySQL 严格模式下插入超长字符串会报错。
 - **WebSocket 鉴权**：连接时通过 `?token=` 校验登录态，token 存 Redis，7 天过期。
 - **文件存储**：当前为本地磁盘目录，生产环境建议替换为对象存储（改造 `FileTools`/文件上传接口）。
-- **开发环境**：HTTP 明文 + 简单密码仅为便于本地联调，生产部署请修改数据库/Redis/TURN 凭据并配置 HTTPS。
-- **数据库**：应用使用 MySQL root 账号连接（开发默认），生产建议创建最小权限专用账号。
+- **开发环境/部署**：数据库/Redis/TURN 凭据均通过环境变量注入（`.env`），nginx 默认 80 跳 443 HTTPS；自签证书放在 `部署/certs/`，换 IP/域名需重新签发并同步前端内置 CA。
+- **数据库**：应用使用仅授权 `zchat` 库的专用账号连接（部署 Compose 默认 `zchat`），不要用 root。
 - **接口文档**：Knife4j 默认开启，生产环境建议按需关闭。

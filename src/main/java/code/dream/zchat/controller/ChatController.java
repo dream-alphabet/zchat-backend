@@ -8,6 +8,7 @@ import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.common.Result;
+import code.dream.zchat.exception.AppException;
 import code.dream.zchat.service.IChatMessageService;
 import code.dream.zchat.service.IChatSessionService;
 import code.dream.zchat.utils.UserContextUtils;
@@ -44,6 +45,10 @@ public class ChatController {
     @PostMapping(value = "/send", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "发送消息")
     public Result<ChatMessageRes> send(@Valid SendMsgReq sendMsgReq) {
+        // 系统通知只能由服务端内部生成，禁止客户端伪造
+        if (Integer.valueOf(5).equals(sendMsgReq.getMessageType())) {
+            throw new AppException("消息类型无效");
+        }
         String currUserId = UserContextUtils.getUser().getUserId();
         ChatMessageRes res = chatSessionService.sendMessage(sendMsgReq, currUserId);
         return Result.success(res);
@@ -56,7 +61,7 @@ public class ChatController {
         return Result.success(result);
     }
 
-    @GetMapping("/message/recall/{messageId}")
+    @PostMapping("/message/recall/{messageId}")
     @Operation(summary = "撤回消息")
     public Result<String> recall(@Schema(description = "消息id") @PathVariable("messageId") Long messageId) {
         chatMessageService.recall(messageId);
@@ -72,7 +77,8 @@ public class ChatController {
     @GetMapping("/message/pageNum")
     @Operation(summary = "获取消息所在页码")
     public Result<Integer> getMsgPageNum(@Schema(description = "消息id") @RequestParam("messageId") Long messageId,
-                                         @Schema(description = "每页条数") @RequestParam(value = "pageSize", defaultValue = "20") Integer pageSize) {
+                                         @Schema(description = "每页条数") @RequestParam(value = "pageSize", defaultValue = "20")
+                                         @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(100) Integer pageSize) {
         return Result.success(chatMessageService.getMsgPageNum(messageId, pageSize));
     }
 
