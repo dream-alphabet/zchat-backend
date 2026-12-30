@@ -24,8 +24,8 @@ public class Constants {
     public static final String TOKEN_HEADER = "token";
     // ws心跳的redis key前缀
     public static final String HEARTBEAT_KEY = "ws:heartbeat:";
-    // 心跳过期时间(6秒)
-    public static final long HEARTBEAT_EXPIRE_TIME = 6;
+    // 心跳过期时间(15秒)：客户端 5 秒一次心跳，留足弱网/GC 抖动余量
+    public static final long HEARTBEAT_EXPIRE_TIME = 15;
     // 图片不能大于50MB
     public static final int IMAGE_MAX_MB = 50;
     public static final long IMAGE_MAX_SIZE = IMAGE_MAX_MB * 1000 * 1000L;

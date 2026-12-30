@@ -10,7 +10,9 @@ import code.dream.zchat.entity.res.moments.MomentsPostRes;
 import code.dream.zchat.entity.res.moments.MomentsTimelineRes;
 import code.dream.zchat.service.IMomentsCommentService;
 import code.dream.zchat.service.IMomentsLikeService;
+import code.dream.zchat.exception.AppException;
 import code.dream.zchat.service.IMomentsPostService;
+import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -35,16 +37,25 @@ public class MomentsController {
     private final IMomentsPostService momentsPostService;
     private final IMomentsLikeService momentsLikeService;
     private final IMomentsCommentService momentsCommentService;
+    private final RedisUtils redisUtils;
 
     @PostMapping(value = "/publish", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "发布朋友圈动态")
     public Result<MomentsPostRes> publish(@Valid PublishMomentsReq req) {
+        String userId = UserContextUtils.getUser().getUserId();
+        if (!redisUtils.tryInc("rate:moments:publish:" + userId, 10, 60)) {
+            throw new AppException("发布过于频繁，请稍后再试");
+        }
         return Result.success(momentsPostService.publish(req));
     }
 
     @PostMapping(value = "/updateBackground", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "更新朋友圈背景")
     public Result<String> updateBackground(@Valid UpdateBackgroundReq req) {
+        String userId = UserContextUtils.getUser().getUserId();
+        if (!redisUtils.tryInc("rate:moments:background:" + userId, 10, 60)) {
+            throw new AppException("操作过于频繁，请稍后再试");
+        }
         momentsPostService.updateBackground(req);
         return Result.success("success");
     }
@@ -71,6 +82,9 @@ public class MomentsController {
     public Result<Boolean> toggleLike(
             @Parameter(description = "动态ID") @PathVariable("postId") Integer postId) {
         String userId = UserContextUtils.getUser().getUserId();
+        if (!redisUtils.tryInc("rate:moments:like:" + userId, 60, 60)) {
+            throw new AppException("操作过于频繁，请稍后再试");
+        }
         return Result.success(momentsLikeService.toggleLike(postId, userId));
     }
 
@@ -90,6 +104,9 @@ public class MomentsController {
             @Parameter(description = "动态ID") @PathVariable("postId") Integer postId,
             @RequestBody @Valid AddCommentReq req) {
         String userId = UserContextUtils.getUser().getUserId();
+        if (!redisUtils.tryInc("rate:moments:comment:" + userId, 30, 60)) {
+            throw new AppException("评论过于频繁，请稍后再试");
+        }
         MomentsCommentRes comment = momentsCommentService.addComment(postId, userId, req);
         return Result.success(comment);
     }

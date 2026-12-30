@@ -2,6 +2,7 @@ package code.dream.zchat.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import code.dream.zchat.config.AppConfigProperties;
+import code.dream.zchat.controller.FileController;
 import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.group.CreateGroupReq;
@@ -56,7 +57,8 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     public void createGroup(CreateGroupReq createGroupReq) {
         String groupName = createGroupReq.getGroupName();
         LambdaQueryWrapper<Group> queryWrapper = new LambdaQueryWrapper<>();
-        queryWrapper.eq(Group::getGroupName, groupName);
+        queryWrapper.eq(Group::getGroupName, groupName)
+                .eq(Group::getStatus, GroupStatusEnum.NORMAL.getStatus());
         if (exists(queryWrapper)) {
             throw new AppException("群名称已存在");
         }
@@ -133,13 +135,8 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
 
     @Override
     public GetGroupSettingsRes getGroupSettings(String groupId) {
-        checkGroupMember(groupId);
+        Group group = checkGroupMember(groupId);
         GetGroupSettingsRes res = new GetGroupSettingsRes();
-        Group group = getById(groupId);
-        // 群聊不存在
-        if (group == null) {
-            throw new AppException("群聊不存在");
-        }
         res.setGroup(group);
         List<UserContactRes> groupMembers = userContactMapper.getGroupMembers(groupId);
         res.setMembers(groupMembers);
@@ -152,13 +149,21 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         return userContactMapper.searchGroupMember(groupId, keywords);
     }
 
-    // 校验当前用户是群成员，防止越权查看群信息
-    private void checkGroupMember(String groupId) {
+    // 校验当前用户是群成员且群未解散，防止越权查看群信息
+    private Group checkGroupMember(String groupId) {
         String currUserId = UserContextUtils.getUser().getUserId();
         UserContact userContact = userContactMapper.findByUserIdAndContactId(currUserId, groupId);
         if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
             throw new AppException("您不是该群成员");
         }
+        Group group = getById(groupId);
+        if (group == null) {
+            throw new AppException("群聊不存在");
+        }
+        if (!GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+            throw new AppException("群聊已解散");
+        }
+        return group;
     }
 
     @Override
@@ -186,6 +191,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         // 删除当前用户(群主)与群聊的联系人和会话信息
         String sessionId = StringTools.getGroupChatSessionId(groupId);
         userContactMapper.updateUserContactStatus(currUserId, groupId, UserContactStatusEnum.DELETE.getStatus());
+        FileController.evictUser(currUserId);
         chatSessionUserMapper.deleteSessionUser(currUserId, groupId);
         // 删除所有群聊申请
         userContactApplyMapper.deleteByGroupId(groupId);
@@ -216,9 +222,10 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         if (!updateName && !updateNotice) {
             throw new AppException("没有需要更新的内容");
         }
-        // 改名时同样校验群名唯一（与创建保持一致）
+        // 改名时同样校验群名唯一（与创建保持一致，已解散群不占用群名）
         if (updateName && exists(new LambdaQueryWrapper<Group>()
                 .eq(Group::getGroupName, groupName)
+                .eq(Group::getStatus, GroupStatusEnum.NORMAL.getStatus())
                 .ne(Group::getGroupId, groupId))) {
             throw new AppException("群名称已存在");
         }
@@ -253,8 +260,9 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
             ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, "", group, messageContent);
             messageList.add(msg);
         }
-        // 通知群成员
-        TransactionUtils.afterCommit(() -> channelContextUtils.updateGroup(groupId, sessionId, groupName, messageList));
+        // 通知群成员（只改公告时请求里的 groupName 为空，推送沿用当前群名）
+        String pushGroupName = updateName ? groupName : group.getGroupName();
+        TransactionUtils.afterCommit(() -> channelContextUtils.updateGroup(groupId, sessionId, pushGroupName, messageList));
     }
 
     // 插入群聊系统通知消息

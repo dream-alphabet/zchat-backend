@@ -66,6 +66,12 @@ class ChatSessionServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        // 初始化 MyBatis-Plus lambda 元数据缓存，纯单测环境没有 MyBatis 容器（ChatSession 用于更新会话摘要）
+        org.apache.ibatis.builder.MapperBuilderAssistant assistant =
+                new org.apache.ibatis.builder.MapperBuilderAssistant(
+                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), "");
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant,
+                code.dream.zchat.entity.po.ChatSession.class);
         lenient().when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
             TransactionCallback<?> callback = invocation.getArgument(0);
             return callback.doInTransaction(mock(TransactionStatus.class));
@@ -91,6 +97,11 @@ class ChatSessionServiceImplTest {
 
     private String rtcLockJson(String sessionId, String contactId) {
         return "{\"sessionId\":\"" + sessionId + "\",\"contactId\":\"" + contactId + "\"}";
+    }
+
+    private String rtcLockJson(String sessionId, String contactId, Long callMessageId) {
+        return "{\"sessionId\":\"" + sessionId + "\",\"contactId\":\"" + contactId
+                + "\",\"callMessageId\":" + callMessageId + "}";
     }
 
     private void mockFriendAndSession(String senderId, String contactId) {
@@ -125,6 +136,58 @@ class ChatSessionServiceImplTest {
         verifyNoInteractions(userContactMapper, chatSessionUserMapper, chatMessageMapper);
     }
 
+    // 通话中删好友后：旧锁还在，被删除方发信令必须被拒绝
+    @Test
+    void rtcSignalAfterFriendDeletedRejected() {
+        mockFriendAndSession("U1", "U2");
+        UserContact deleted = new UserContact();
+        deleted.setUserId("U1");
+        deleted.setContactId("U2");
+        deleted.setContactType(0);
+        deleted.setStatus(2);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(deleted);
+
+        assertThatThrownBy(() -> service.sendMessage(
+                rtcReq("U2", 0, "{\"type\":\"callEnd\",\"data\":{}}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("您与对方不是好友关系");
+        verify(redisUtils, never()).rtcUnlockIfEquals(anyString(), anyString());
+        verify(redisUtils, never()).removeRtcStartTime(anyString());
+        verify(channelContextUtils, never()).sendChatMessage(any());
+    }
+
+    // 拨号成功时用 tryRtcLockReturningValue 拿到的锁值做后续回滚/挂断，不再重新 getRtcLock
+    @Test
+    void callMessageLocksReturnWrittenValue() {
+        UserContact contact = new UserContact();
+        contact.setUserId("U1");
+        contact.setContactId("U2");
+        contact.setContactType(0);
+        contact.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(contact);
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(contact);
+        ChatSessionUser sessionUser = new ChatSessionUser();
+        sessionUser.setSessionId("s1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
+        when(redisUtils.getHeartbeat("U2")).thenReturn("1");
+        when(chatMessageMapper.insert(any(ChatMessage.class))).thenAnswer(inv -> {
+            ((ChatMessage) inv.getArgument(0)).setMessageId(50L);
+            return 1;
+        });
+        when(redisUtils.tryRtcLockReturningValue("U1", "s1", "U2", 50L)).thenReturn("lockU1");
+        when(redisUtils.tryRtcLockReturningValue("U2", "s1", "U1", 50L)).thenReturn("lockU2");
+
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.VIDEO_CALL.getType());
+        req.setMessageContent("视频通话");
+        service.sendMessage(req, "U1");
+
+        verify(redisUtils).tryRtcLockReturningValue("U1", "s1", "U2", 50L);
+        verify(redisUtils).tryRtcLockReturningValue("U2", "s1", "U1", 50L);
+    }
+
     // 发送方没有与当前联系人的成对通话锁时，伪造挂断信令直接拒绝且不推送
     @Test
     void forgedCallEndCannotUnlockOthers() {
@@ -136,7 +199,7 @@ class ChatSessionServiceImplTest {
                 .isInstanceOf(AppException.class)
                 .hasMessage("通话不存在");
 
-        verify(redisUtils, never()).rtcUnlock(anyString());
+        verify(redisUtils, never()).rtcUnlockIfEquals(anyString(), anyString());
         verify(redisUtils, never()).removeRtcStartTime(anyString());
         verify(chatMessageMapper, never()).updateMessageDataInSession(anyLong(), anyString(), anyString());
         verify(channelContextUtils, never()).sendChatMessage(any());
@@ -147,18 +210,61 @@ class ChatSessionServiceImplTest {
     void validCallEndUnlocksBothAndRecordsCall() {
         mockFriendAndSession("U1", "U2");
         String sid = userSessionId("U1", "U2");
-        when(redisUtils.getRtcLock("U1")).thenReturn(rtcLockJson(sid, "U2"));
-        when(redisUtils.getRtcLock("U2")).thenReturn(rtcLockJson(sid, "U1"));
+        String lockU1 = rtcLockJson(sid, "U2");
+        String lockU2 = rtcLockJson(sid, "U1");
+        when(redisUtils.getRtcLock("U1")).thenReturn(lockU1);
+        when(redisUtils.getRtcLock("U2")).thenReturn(lockU2);
         when(redisUtils.removeRtcStartTime(sid))
                 .thenReturn("{\"messageId\":99,\"startTime\":1000}");
+        mockCallMessage(99L, sid, "U1", "U2");
 
         service.sendMessage(rtcReq("U2", 0, "{\"type\":\"callEnd\",\"data\":{\"messageId\":99}}"), "U1");
 
-        verify(redisUtils).rtcUnlock("U1");
-        verify(redisUtils).rtcUnlock("U2");
+        verify(redisUtils).rtcUnlockIfEquals("U1", lockU1);
+        verify(redisUtils).rtcUnlockIfEquals("U2", lockU2);
         verify(chatMessageMapper).updateMessageDataInSession(eq(99L), eq(sid), anyString());
         verify(channelContextUtils).sendChatMessageToUser(any(), eq("U1"));
         verify(channelContextUtils).sendChatMessage(any());
+    }
+
+    // 同一对好友上一通电话迟到的 callEnd 不能释放新通话的锁和开始时间
+    @Test
+    void staleCallEndCannotUnlockNewCall() {
+        mockFriendAndSession("U1", "U2");
+        String sid = userSessionId("U1", "U2");
+        String lockU1 = rtcLockJson(sid, "U2", 100L);
+        String lockU2 = rtcLockJson(sid, "U1", 100L);
+        when(redisUtils.getRtcLock("U1")).thenReturn(lockU1);
+        when(redisUtils.getRtcLock("U2")).thenReturn(lockU2);
+
+        assertThatThrownBy(() -> service.sendMessage(
+                rtcReq("U2", 0, "{\"type\":\"callEnd\",\"data\":{\"messageId\":99}}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("通话不存在");
+
+        verify(redisUtils, never()).rtcUnlockIfEquals(anyString(), anyString());
+        verify(redisUtils, never()).removeRtcStartTime(anyString());
+        verify(chatMessageMapper, never()).updateMessageDataInSession(anyLong(), anyString(), anyString());
+        verify(channelContextUtils, never()).sendChatMessage(any());
+    }
+
+    // 新锁带有本次通话消息 id 时，匹配的 callEnd 正常解锁
+    @Test
+    void currentCallEndUnlocksNewCall() {
+        mockFriendAndSession("U1", "U2");
+        String sid = userSessionId("U1", "U2");
+        String lockU1 = rtcLockJson(sid, "U2", 99L);
+        String lockU2 = rtcLockJson(sid, "U1", 99L);
+        when(redisUtils.getRtcLock("U1")).thenReturn(lockU1);
+        when(redisUtils.getRtcLock("U2")).thenReturn(lockU2);
+        when(redisUtils.removeRtcStartTime(sid)).thenReturn(null);
+        mockCallMessage(99L, sid, "U1", "U2");
+
+        service.sendMessage(rtcReq("U2", 0, "{\"type\":\"callEnd\",\"data\":{\"messageId\":99}}"), "U1");
+
+        verify(redisUtils).rtcUnlockIfEquals("U1", lockU1);
+        verify(redisUtils).rtcUnlockIfEquals("U2", lockU2);
+        verify(chatMessageMapper).updateMessageDataInSession(eq(99L), eq(sid), anyString());
     }
 
     // RTC 信令的会话 id 取双方通话锁里的值，不依赖 md5 生成规则（兼容历史/导入的会话 id）
@@ -166,14 +272,16 @@ class ChatSessionServiceImplTest {
     void rtcSignalUsesSessionIdFromLock() {
         mockFriendAndSession("U1", "U2");
         String legacySid = "legacy-session-id";
-        when(redisUtils.getRtcLock("U1")).thenReturn(rtcLockJson(legacySid, "U2"));
-        when(redisUtils.getRtcLock("U2")).thenReturn(rtcLockJson(legacySid, "U1"));
+        String lockU1 = rtcLockJson(legacySid, "U2");
+        String lockU2 = rtcLockJson(legacySid, "U1");
+        when(redisUtils.getRtcLock("U1")).thenReturn(lockU1);
+        when(redisUtils.getRtcLock("U2")).thenReturn(lockU2);
         when(redisUtils.removeRtcStartTime(legacySid)).thenReturn(null);
 
         service.sendMessage(rtcReq("U2", 0, "{\"type\":\"callEnd\",\"data\":{\"messageId\":99}}"), "U1");
 
-        verify(redisUtils).rtcUnlock("U1");
-        verify(redisUtils).rtcUnlock("U2");
+        verify(redisUtils).rtcUnlockIfEquals("U1", lockU1);
+        verify(redisUtils).rtcUnlockIfEquals("U2", lockU2);
         verify(redisUtils).removeRtcStartTime(legacySid);
         verify(redisUtils, never()).removeRtcStartTime(userSessionId("U1", "U2"));
     }
@@ -199,19 +307,32 @@ class ChatSessionServiceImplTest {
                 .hasMessage("消息内容不能超过2000字");
     }
 
+    private void mockCallMessage(Long messageId, String sessionId, String sender, String contact) {
+        code.dream.zchat.entity.po.ChatMessage call = new code.dream.zchat.entity.po.ChatMessage();
+        call.setMessageId(messageId);
+        call.setSessionId(sessionId);
+        call.setMessageType(MessageTypeEnum.VIDEO_CALL.getType());
+        call.setSendUserId(sender);
+        call.setContactId(contact);
+        lenient().when(chatMessageMapper.selectById(messageId)).thenReturn(call);
+    }
+
     // 接通后延长双方通话锁，避免响铃短锁过期
     @Test
     void establishedExtendsRtcLocks() {
         mockFriendAndSession("U1", "U2");
         String sid = userSessionId("U1", "U2");
-        when(redisUtils.getRtcLock("U1")).thenReturn(rtcLockJson(sid, "U2"));
-        when(redisUtils.getRtcLock("U2")).thenReturn(rtcLockJson(sid, "U1"));
+        String lockU1 = rtcLockJson(sid, "U2");
+        String lockU2 = rtcLockJson(sid, "U1");
+        when(redisUtils.getRtcLock("U1")).thenReturn(lockU1);
+        when(redisUtils.getRtcLock("U2")).thenReturn(lockU2);
+        mockCallMessage(99L, sid, "U1", "U2");
 
         service.sendMessage(rtcReq("U2", 0, "{\"type\":\"established\",\"data\":{\"messageId\":99}}"), "U1");
 
-        verify(redisUtils).setRtcStartTime(eq(sid), eq(99));
-        verify(redisUtils).extendRtcLock("U1");
-        verify(redisUtils).extendRtcLock("U2");
+        verify(redisUtils).setRtcStartTime(eq(sid), eq(99L));
+        verify(redisUtils).rtcExtendIfEquals("U1", lockU1);
+        verify(redisUtils).rtcExtendIfEquals("U2", lockU2);
     }
 
     // established 信令必须双方都有互相指向的通话锁，否则直接拒绝
@@ -226,7 +347,8 @@ class ChatSessionServiceImplTest {
                 .hasMessage("通话不存在");
 
         verify(redisUtils, never()).setRtcStartTime(anyString(), any());
-        verify(redisUtils, never()).rtcUnlock(anyString());
+        verify(redisUtils, never()).rtcUnlockIfEquals(anyString(), anyString());
+        verify(redisUtils, never()).rtcExtendIfEquals(anyString(), anyString());
         verify(channelContextUtils, never()).sendChatMessage(any());
     }
 
@@ -293,32 +415,41 @@ class ChatSessionServiceImplTest {
         contact.setContactType(0);
         contact.setStatus(1);
         when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(contact);
+        // 反向联系人行也必须是好友，拨号前会二次校验双方关系
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(contact);
         ChatSessionUser sessionUser = new ChatSessionUser();
         sessionUser.setSessionId("s1");
         when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
         when(redisUtils.getHeartbeat("U2")).thenReturn("1");
-        when(redisUtils.tryRtcLock("U1", "s1", "U2")).thenReturn(true);
-        when(redisUtils.tryRtcLock("U2", "s1", "U1")).thenReturn(true);
+        when(chatMessageMapper.insert(any(ChatMessage.class))).thenAnswer(inv -> {
+            ((ChatMessage) inv.getArgument(0)).setMessageId(50L);
+            return 1;
+        });
+        String lockU1 = rtcLockJson("s1", "U2");
+        String lockU2 = rtcLockJson("s1", "U1");
+        when(redisUtils.tryRtcLockReturningValue("U1", "s1", "U2", 50L)).thenReturn(lockU1);
+        when(redisUtils.tryRtcLockReturningValue("U2", "s1", "U1", 50L)).thenReturn(lockU2);
+        // 加锁并提交前发生异常（例如指标/会话更新失败），模拟事务回滚
+        doThrow(new RuntimeException("db fail")).when(chatMessageMetricsCollector).recordChatMessage(any());
 
         SendMsgReq req = new SendMsgReq();
         req.setContactId("U2");
         req.setContactType(0);
         req.setMessageType(MessageTypeEnum.VIDEO_CALL.getType());
         req.setMessageContent("视频通话");
-        req.setData("not-json");
 
         org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
         try {
             assertThatThrownBy(() -> service.sendMessage(req, "U1"))
-                    .isInstanceOf(AppException.class)
-                    .hasMessage("消息附加数据无效");
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessage("db fail");
             // 模拟事务回滚通知
             for (org.springframework.transaction.support.TransactionSynchronization sync :
                     org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()) {
                 sync.afterCompletion(org.springframework.transaction.support.TransactionSynchronization.STATUS_ROLLED_BACK);
             }
-            verify(redisUtils).rtcUnlock("U1");
-            verify(redisUtils).rtcUnlock("U2");
+            verify(redisUtils).rtcUnlockIfEquals("U1", lockU1);
+            verify(redisUtils).rtcUnlockIfEquals("U2", lockU2);
         } finally {
             org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
         }

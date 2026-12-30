@@ -1,5 +1,6 @@
 package code.dream.zchat.mapper;
 
+import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.websocket.entity.UnreadCountDO;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.datasource.pooled.PooledDataSource;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import java.io.InputStream;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
@@ -37,9 +39,10 @@ class ChatMessageMapperMysqlTest {
         Configuration configuration = new Configuration(
                 new Environment("test", new JdbcTransactionFactory(), dataSource));
         configuration.setMapUnderscoreToCamelCase(true);
-        try (InputStream in = Resources.getResourceAsStream("mapper/ChatMessageMapper.xml")) {
-            new XMLMapperBuilder(in, configuration, "mapper/ChatMessageMapper.xml",
-                    configuration.getSqlFragments()).parse();
+        for (String mapperXml : List.of("mapper/ChatMessageMapper.xml", "mapper/ChatSessionUserMapper.xml")) {
+            try (InputStream in = Resources.getResourceAsStream(mapperXml)) {
+                new XMLMapperBuilder(in, configuration, mapperXml, configuration.getSqlFragments()).parse();
+            }
         }
         SqlSessionFactory factory = new SqlSessionFactoryBuilder().build(configuration);
 
@@ -60,18 +63,45 @@ class ChatMessageMapperMysqlTest {
                 assertThat(mapper.countDirectFileAccess(7004, "T_U1")).isEqualTo(1);
                 // 已撤回消息的文件不再允许访问
                 assertThat(mapper.countDirectFileAccess(7005, "T_U1")).isZero();
+                // 用户清空会话(clear_time)之前的文件不可访问，之后的可以
+                assertThat(mapper.countDirectFileAccess(7006, "T_U1")).isZero();
+                assertThat(mapper.countDirectFileAccess(7007, "T_U1")).isEqualTo(1);
                 // 批量校验与单个校验结果一致
-                assertThat(mapper.selectDirectAccessibleFileIds(List.of(7001, 7003, 7004, 7005), "T_U1"))
-                        .containsExactlyInAnyOrder(7001, 7004);
-                // 只有服务端打过校验标记的快照才参与文件鉴权
+                assertThat(mapper.selectDirectAccessibleFileIds(List.of(7001, 7003, 7004, 7005, 7006, 7007), "T_U1"))
+                        .containsExactlyInAnyOrder(7001, 7004, 7007);
+                // 只有服务端打过校验标记的快照才参与文件鉴权；清空时间之前的快照也不可访问
                 assertThat(mapper.countSnapshotFileAccess(7001, "T_U1")).isEqualTo(1);
                 assertThat(mapper.countSnapshotFileAccess(7002, "T_U1")).isZero();
+                assertThat(mapper.countSnapshotFileAccess(7006, "T_U1")).isZero();
+                assertThat(mapper.countSnapshotFileAccess(7008, "T_U1")).isEqualTo(1);
 
                 List<UnreadCountDO> unread = mapper.getUnreadCount("T_U1", 0L);
                 Map<String, Integer> countBySession = unread.stream()
                         .collect(Collectors.toMap(UnreadCountDO::getSessionId, UnreadCountDO::getUnreadCount));
                 assertThat(countBySession.get("t_deleted")).isNull();
                 assertThat(countBySession.get("ts1")).isEqualTo(1);
+                // 清空时间之前的消息不计入未读，之后的 2 条(fill 7007 + 快照 7008)计入
+                assertThat(countBySession.get("t_cleared")).isEqualTo(2);
+
+                // 会话列表按 clear_time <= last_receive_time 判断是否显示；清空后新消息到达才重新出现
+                ChatSessionUserMapper sessionUserMapper = session.getMapper(ChatSessionUserMapper.class);
+                List<String> sessions = sessionUserMapper.getSessionList("T_U1").stream()
+                        .map(ChatSessionRes::getSessionId).toList();
+                assertThat(sessions).contains("ts1", "tg1").doesNotContain("t_cleared");
+                try (Statement st = conn.createStatement()) {
+                    st.executeUpdate("update chat_session set last_receive_time = 600 where session_id = 't_cleared'");
+                }
+                // 绕过 MyBatis 的 JDBC 更新不会清 MyBatis 一级缓存
+                session.clearCache();
+                sessions = sessionUserMapper.getSessionList("T_U1").stream()
+                        .map(ChatSessionRes::getSessionId).toList();
+                assertThat(sessions).contains("t_cleared");
+
+                // 重新加好友 upsert 保留已有 clear_time，不会被重置为 0
+                sessionUserMapper.upsertSessionUser("T_U1", "T_U3", "t_cleared");
+                assertThat(queryClearTime(conn, "T_U1", "T_U3")).isEqualTo(500L);
+                sessionUserMapper.clearSessionUser("T_U1", "T_U3", 700L);
+                assertThat(queryClearTime(conn, "T_U1", "T_U3")).isEqualTo(700L);
             } finally {
                 // 测试数据是用 JDBC 直接插入的，MyBatis 没标记 dirty，必须用连接显式回滚
                 conn.rollback();
@@ -79,25 +109,58 @@ class ChatMessageMapperMysqlTest {
         }
     }
 
+    private long queryClearTime(Connection conn, String userId, String contactId) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "select clear_time from chat_session_user where user_id = ? and contact_id = ?")) {
+            ps.setString(1, userId);
+            ps.setString(2, contactId);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                return rs.getLong(1);
+            }
+        }
+    }
+
     private void cleanup(Connection conn) throws Exception {
         try (Statement st = conn.createStatement()) {
-            st.executeUpdate("delete crf from chat_record_file crf join chat_message cm on cm.message_id = crf.message_id where cm.session_id in ('ts1','tg1','t_deleted')");
-            st.executeUpdate("delete from chat_message where session_id in ('ts1','tg1','t_deleted')");
-            st.executeUpdate("delete from chat_session_user where user_id in ('T_U1','T_U2') and session_id in ('ts1','tg1','t_deleted')");
+            st.executeUpdate("delete crf from chat_record_file crf join chat_message cm on cm.message_id = crf.message_id where cm.session_id in ('ts1','tg1','t_deleted','t_cleared')");
+            st.executeUpdate("delete from chat_message where session_id in ('ts1','tg1','t_deleted','t_cleared')");
+            st.executeUpdate("delete from chat_session_user where user_id in ('T_U1','T_U2') and session_id in ('ts1','tg1','t_deleted','t_cleared')");
+            st.executeUpdate("delete from chat_session where session_id in ('ts1','tg1','t_deleted','t_cleared')");
             st.executeUpdate("delete from user_contact where user_id = 'T_U1' and contact_id = 'T_G1'");
         }
     }
 
     private void setup(Connection conn) throws Exception {
         try (PreparedStatement ps = conn.prepareStatement(
-                "insert into chat_session_user(user_id, contact_id, session_id) values (?, ?, ?)")) {
+                "insert into chat_session_user(user_id, contact_id, session_id, clear_time) values (?, ?, ?, ?)")) {
             ps.setString(1, "T_U1");
             ps.setString(2, "T_U2");
             ps.setString(3, "ts1");
+            ps.setLong(4, 0L);
             ps.addBatch();
             ps.setString(1, "T_U1");
             ps.setString(2, "T_G1");
             ps.setString(3, "tg1");
+            ps.setLong(4, 0L);
+            ps.addBatch();
+            // 已清空会话：clear_time = 500
+            ps.setString(1, "T_U1");
+            ps.setString(2, "T_U3");
+            ps.setString(3, "t_cleared");
+            ps.setLong(4, 500L);
+            ps.addBatch();
+            ps.executeBatch();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "insert into chat_session(session_id, last_message, last_receive_time) values (?, ?, ?)")) {
+            ps.setString(1, "ts1");
+            ps.setString(2, "hi");
+            ps.setLong(3, 900L);
+            ps.addBatch();
+            ps.setString(1, "t_cleared");
+            ps.setString(2, "old");
+            ps.setLong(3, 300L);
             ps.addBatch();
             ps.executeBatch();
         }
@@ -117,6 +180,13 @@ class ChatMessageMapperMysqlTest {
             insert(ps, "ts1", 1, "recalled", "T_U2", 650, "T_U2", 0, 7005, 2, null);
             insert(ps, "ts1", 0, "hi", "T_U2", 900, "T_U1", 0, null, 1, null);
             insert(ps, "t_deleted", 0, "gone", "T_U2", 900, "T_U1", 0, null, 1, null);
+            // 清空时间(500)之前和之后的直连文件、快照文件
+            insert(ps, "t_cleared", 1, "before-clear", "T_U2", 300, "T_U1", 0, 7006, 1, null);
+            insert(ps, "t_cleared", 1, "after-clear", "T_U2", 600, "T_U1", 0, 7007, 1, null);
+            insert(ps, "t_cleared", 8, "[1条聊天记录]", "T_U2", 300, "T_U1", 0, null, 1,
+                    "{\"fileAccessVerified\":1,\"messages\":[{\"fileId\":7006}]}");
+            insert(ps, "t_cleared", 8, "[1条聊天记录]", "T_U2", 600, "T_U1", 0, null, 1,
+                    "{\"fileAccessVerified\":1,\"messages\":[{\"fileId\":7008}]}");
         }
         // 服务端校验过的聊天记录快照在关系表里写入文件引用
         try (Statement st = conn.createStatement()) {
@@ -128,6 +198,11 @@ class ChatMessageMapperMysqlTest {
                     + "select message_id, 7002 from chat_message "
                     + "where session_id = 'ts1' and message_type = 8 "
                     + "and json_extract(data, '$.fileAccessVerified') is null");
+            st.executeUpdate("insert into chat_record_file(message_id, file_id) "
+                    + "select cm.message_id, jt.file_id from chat_message cm "
+                    + "join JSON_TABLE(cm.data, '$.messages[*]' COLUMNS (file_id INT PATH '$.fileId')) jt "
+                    + "where cm.session_id = 't_cleared' and cm.message_type = 8 "
+                    + "and json_extract(cm.data, '$.fileAccessVerified') = 1");
         }
     }
 

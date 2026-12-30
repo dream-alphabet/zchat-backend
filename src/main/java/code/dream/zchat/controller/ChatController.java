@@ -11,6 +11,7 @@ import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.service.IChatMessageService;
 import code.dream.zchat.service.IChatSessionService;
+import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -34,6 +35,7 @@ import java.util.List;
 public class ChatController {
     private final IChatSessionService chatSessionService;
     private final IChatMessageService chatMessageService;
+    private final RedisUtils redisUtils;
 
     @GetMapping("/session/list")
     @Operation(summary = "获取会话列表")
@@ -50,6 +52,10 @@ public class ChatController {
             throw new AppException("消息类型无效");
         }
         String currUserId = UserContextUtils.getUser().getUserId();
+        // 用户级发送限流：防止单账号刷消息或反复上传大文件打满存储
+        if (!redisUtils.tryInc("rate:chat:send:" + currUserId, 60, 60)) {
+            throw new AppException("发送过于频繁，请稍后再试");
+        }
         ChatMessageRes res = chatSessionService.sendMessage(sendMsgReq, currUserId);
         return Result.success(res);
     }
@@ -85,6 +91,11 @@ public class ChatController {
     @PostMapping("/message/share")
     @Operation(summary = "转发消息")
     public Result<ChatMessageRes> share(@Valid @RequestBody ShareMsgReq shareMsgReq) {
+        String currUserId = UserContextUtils.getUser().getUserId();
+        // 转发同样会插入消息并推送，和直接发送共用一份用户级发送限流
+        if (!redisUtils.tryInc("rate:chat:send:" + currUserId, 60, 60)) {
+            throw new AppException("发送过于频繁，请稍后再试");
+        }
         ChatMessageRes message = chatMessageService.share(shareMsgReq);
         return Result.success(message);
     }

@@ -70,15 +70,21 @@ public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketF
         }
         // 保存心跳，只要用户发送消息
         redisUtils.saveHeartbeat(userId);
+        // 心跳回执，供客户端检测半开连接
+        if (heartbeat) {
+            ctx.writeAndFlush(new TextWebSocketFrame("heartbeat"));
+        }
     }
 
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object event) {
         // 握手完成事件
         if (event instanceof WebSocketServerProtocolHandler.HandshakeComplete complete) {
-            // 获取握手请求的uri
-            String requestUri = complete.requestUri();
-            String token = getToken(requestUri);
+            // 优先读 token 请求头，兼容老客户端仍放在 URL query 里的 token
+            String token = complete.requestHeaders().get("token");
+            if (!StringUtils.hasText(token)) {
+                token = getToken(complete.requestUri());
+            }
             // 检查token是否为空
             if (!StringUtils.hasText(token)) {
                 log.info("获取token失败，关闭连接");

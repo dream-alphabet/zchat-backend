@@ -6,8 +6,11 @@ import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.entity.res.contact.UserContactRes;
+import code.dream.zchat.exception.AppException;
 import code.dream.zchat.service.IUserContactApplyService;
 import code.dream.zchat.service.IUserContactService;
+import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.utils.UserContextUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -31,10 +34,20 @@ import java.util.List;
 public class ContactController {
     private final IUserContactService userContactService;
     private final IUserContactApplyService userContactApplyService;
+    private final RedisUtils redisUtils;
+
+    // 按用户限制查询频率，防止批量枚举邮箱/昵称
+    private void checkQueryRateLimit() {
+        String userId = UserContextUtils.getUser().getUserId();
+        if (!redisUtils.tryInc("rate:contact:" + userId, 60, 60)) {
+            throw new AppException("操作过于频繁，请稍后再试");
+        }
+    }
 
     @GetMapping("/searchExist")
     @Operation(summary = "查询用户/群组是否存在")
     public Result<Boolean> searchExist(@Schema(description = "搜索关键词") @NotEmpty @RequestParam String keyword) {
+        checkQueryRateLimit();
         boolean result = userContactService.searchExist(keyword);
         return Result.success(result);
     }
@@ -42,6 +55,7 @@ public class ContactController {
     @GetMapping("/contactInfo")
     @Operation(summary = "获取联系人(用户/群组)信息")
     public Result<ContactInfoRes> getContactInfo(@Schema(description = "联系人id") @NotEmpty @RequestParam String contactId) {
+        checkQueryRateLimit();
         ContactInfoRes result = userContactService.getContactInfo(contactId);
         return Result.success(result);
     }
@@ -49,6 +63,10 @@ public class ContactController {
     @PostMapping("/sendApply")
     @Operation(summary = "发送添加朋友申请(用户/群聊)")
     public Result<Integer> sendApply(@Valid @RequestBody SendApplyReq sendApplyReq) {
+        String userId = UserContextUtils.getUser().getUserId();
+        if (!redisUtils.tryInc("rate:contact:apply:" + userId, 20, 60)) {
+            throw new AppException("操作过于频繁，请稍后再试");
+        }
         Integer joinType = userContactService.sendApply(sendApplyReq);
         return Result.success(joinType);
     }
@@ -79,6 +97,7 @@ public class ContactController {
     @GetMapping("/search")
     @Operation(summary = "搜索联系人")
     public Result<List<UserContactRes>> searchContact(@Valid SearchContactReq searchContactReq) {
+        checkQueryRateLimit();
         List<UserContactRes> result = userContactService.searchContact(searchContactReq);
         return Result.success(result);
     }

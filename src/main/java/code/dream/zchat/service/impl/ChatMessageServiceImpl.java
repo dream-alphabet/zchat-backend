@@ -87,10 +87,16 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         LambdaQueryWrapper<ChatSessionUser> queryWrapper = new LambdaQueryWrapper<>();
         queryWrapper.eq(ChatSessionUser::getUserId, currUserId);
         queryWrapper.eq(ChatSessionUser::getSessionId, message.getSessionId());
-        if (chatSessionUserMapper.selectOne(queryWrapper) == null) {
+        ChatSessionUser sessionUser = chatSessionUserMapper.selectOne(queryWrapper);
+        if (sessionUser == null) {
             throw new AppException("消息不存在");
         }
         Long minSendTime = null;
+        Long clearTime = sessionUser.getClearTime();
+        if (clearTime != null && clearTime > 0 && message.getSendTime() != null
+                && message.getSendTime() < clearTime) {
+            throw new AppException("消息不存在");
+        }
         if (UserContactTypeEnum.GROUP.getType().equals(message.getContactType())) {
             UserContact groupContact = userContactMapper.findByUserIdAndContactId(currUserId, message.getContactId());
             if (groupContact == null || groupContact.getCreateTime() == null
@@ -98,6 +104,8 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
                 throw new AppException("消息不存在");
             }
             minSendTime = groupContact.getCreateTime();
+        } else if (clearTime != null && clearTime > 0) {
+            minSendTime = clearTime;
         }
         // 比目标消息更新的消息数量，目标消息所在页（倒序分页）= (count + pageSize) / pageSize
         int count = chatMessageMapper.countMsgAboveSince(message.getSessionId(), messageId, minSendTime);
@@ -112,7 +120,12 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             throw new AppException("联系人id无效");
         }
         UserContact userContact = userContactMapper.findByUserIdAndContactId(currUserId, contactId);
-        if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+        boolean friend = userContact != null
+                && UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus());
+        // 被对方删除的仍保留自己的历史会话可读（只读，不能发送）
+        boolean historyOnly = typeEnum == UserContactTypeEnum.USER && userContact != null
+                && UserContactStatusEnum.BE_DELETED.getStatus().equals(userContact.getStatus());
+        if (!friend && !historyOnly) {
             throw new AppException("您与对方还不是好友");
         }
         LambdaQueryWrapper<ChatSessionUser> queryWrapper = new LambdaQueryWrapper<>();
@@ -122,8 +135,12 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (chatSessionUser == null) {
             throw new AppException("会话不存在");
         }
-        // 群聊只展示入群之后的消息，避免新成员读取入群前历史
-        Long minSendTime = typeEnum == UserContactTypeEnum.GROUP ? userContact.getCreateTime() : null;
+        // 群聊只展示入群之后的消息；单聊按当前用户清空时间过滤旧历史
+        Long minSendTime = typeEnum == UserContactTypeEnum.GROUP
+                ? userContact.getCreateTime() : chatSessionUser.getClearTime();
+        if (minSendTime != null && minSendTime <= 0) {
+            minSendTime = null;
+        }
         return new SessionAccess(chatSessionUser.getSessionId(), minSendTime);
     }
 
@@ -161,9 +178,15 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (now - message.getSendTime() >= RECALL_MESSAGE_LIMIT) {
             throw new AppException("发送超过5分钟的消息不能撤回");
         }
-        // 修改消息状态
+        // 修改消息状态并清除原文/文件元数据，避免历史接口仍能读到撤回内容
         LambdaUpdateWrapper<ChatMessage> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.set(ChatMessage::getStatus, MessageStatusEnum.RECALLED.getStatus());
+        updateWrapper.set(ChatMessage::getMessageContent, "");
+        updateWrapper.set(ChatMessage::getData, null);
+        updateWrapper.set(ChatMessage::getFileId, null);
+        updateWrapper.set(ChatMessage::getFileName, null);
+        updateWrapper.set(ChatMessage::getFileType, null);
+        updateWrapper.set(ChatMessage::getFileSize, null);
         updateWrapper.eq(ChatMessage::getMessageId, messageId);
         update(updateWrapper);
         // 清理文件鉴权缓存，避免撤回后 10 秒缓存期内仍可访问
@@ -174,15 +197,28 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             for (Integer fileId : chatMessageMapper.selectRecordFileIds(messageId)) {
                 FileController.evictFile("messages", fileId);
             }
+            // 撤回快照消息后删除文件关系，后续孤儿清理才能回收对应文件
+            chatMessageMapper.deleteRecordFileByMessageId(messageId);
         }
+        // 推送给接收方的撤回通知不能携带撤回前的原文/文件元数据
+        message.setMessageContent("");
+        message.setData(null);
+        message.setFileId(null);
+        message.setFileName(null);
+        message.setFileType(null);
+        message.setFileSize(null);
+        message.setStatus(MessageStatusEnum.RECALLED.getStatus());
         // 事务提交后再向接收方发送撤回消息通知
         TransactionUtils.afterCommit(() -> channelContextUtils.recallMessage(message));
         // 只有撤回的是会话最新一条消息时才更新lastMessage，避免覆盖更新的消息摘要
         if (chatMessageMapper.countMsgAbove(message.getSessionId(), messageId) == 0) {
             LambdaUpdateWrapper<ChatSession> updateSessionWrapper = new LambdaUpdateWrapper<>();
             updateSessionWrapper.eq(ChatSession::getSessionId, message.getSessionId());
+            // 与并发发送抢同一行时，只有本消息仍不早于当前最新消息才允许覆盖会话摘要
+            updateSessionWrapper.le(ChatSession::getLastReceiveTime, message.getSendTime());
             updateSessionWrapper.set(ChatSession::getLastMessage, message.getSendUserNickname() + "撤回了一条消息");
-            updateSessionWrapper.set(ChatSession::getLastReceiveTime, now);
+            // 不把时间推到 now：已清空会话的用户按 clear_time <= last_receive_time 过滤，撤回旧消息不应让会话重新出现
+            updateSessionWrapper.set(ChatSession::getLastReceiveTime, message.getSendTime());
             chatSessionMapper.update(updateSessionWrapper);
         }
     }
@@ -241,7 +277,14 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         LambdaQueryWrapper<ChatSessionUser> sourceQuery = new LambdaQueryWrapper<>();
         sourceQuery.eq(ChatSessionUser::getUserId, currUserId);
         sourceQuery.eq(ChatSessionUser::getSessionId, message.getSessionId());
-        if (chatSessionUserMapper.selectOne(sourceQuery) == null) {
+        ChatSessionUser sourceSessionUser = chatSessionUserMapper.selectOne(sourceQuery);
+        if (sourceSessionUser == null) {
+            throw new AppException("消息不存在");
+        }
+        // 当前用户已清空/删除该会话时，清空时间之前的消息不能再通过转发接口读取
+        Long sourceClearTime = sourceSessionUser.getClearTime();
+        if (sourceClearTime != null && sourceClearTime > 0
+                && (message.getSendTime() == null || message.getSendTime() < sourceClearTime)) {
             throw new AppException("消息不存在");
         }
         // 群聊来源消息同样要按入群时间过滤，防止通过转发接口读取入群前历史
@@ -294,7 +337,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? senderName + ": " : "") + lastMessage;
         }
         if (lastMessage != null && lastMessage.length() > 2000) {
-            lastMessage = lastMessage.substring(0, 2000);
+            lastMessage = StringTools.substringByChars(lastMessage, 2000);
         }
         // 如果是用户发送的消息，收集对应指标
         chatMessageMetricsCollector.recordChatMessage(message);

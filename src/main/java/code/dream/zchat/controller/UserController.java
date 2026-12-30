@@ -168,6 +168,10 @@ public class UserController {
     @PostMapping(value = "/updateAvatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "更新用户头像")
     public Result<String> updateAvatar(@Valid UpdateAvatarReq updateAvatarReq) {
+        String userId = UserContextUtils.getUser().getUserId();
+        if (!redisUtils.tryInc("rate:user:avatar:" + userId, 10, 60)) {
+            throw new AppException("操作过于频繁，请稍后再试");
+        }
         userService.updateAvatar(updateAvatarReq);
         return Result.success("success");
     }

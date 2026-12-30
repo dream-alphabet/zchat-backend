@@ -44,4 +44,10 @@ public class ChatSessionUser implements Serializable {
      */
     @TableField("session_id")
     private String sessionId;
+
+    /**
+     * 用户清空该会话的时间(0/null 表示未清空)，只对当前用户隐藏/过滤之前的消息
+     */
+    @TableField("clear_time")
+    private Long clearTime;
 }

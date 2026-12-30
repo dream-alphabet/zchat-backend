@@ -3,8 +3,6 @@ package code.dream.zchat.entity.enums;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 
-import java.util.Objects;
-
 /**
  * 通话状态枚举
  */
@@ -17,13 +15,4 @@ public enum CallStatusEnum {
 
     private final Integer status;
     private final String desc;
-
-    public static CallStatusEnum getByStatus(Integer status) {
-        for (CallStatusEnum e : CallStatusEnum.values()) {
-            if (Objects.equals(e.status, status)) {
-                return e;
-            }
-        }
-        return null;
-    }
 }

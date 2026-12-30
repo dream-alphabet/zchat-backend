@@ -173,29 +173,36 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         UserContact userContact = check.userContact();
         Integer contactType = sendMsgReq.getContactType();
         Integer messageType = sendMsgReq.getMessageType();
+        // RTC 信令不查好友/会话（validateMessageTarget 里跳过），这里补查双方关系：
+        // 通话中删好友后，旧锁还在，不能让被删除的人继续给已有通话发信令
+        if (isRtcSignal && contactTypeEnum == UserContactTypeEnum.USER) {
+            UserContact signalContact = userContactMapper.findByUserIdAndContactId(senderUserId, contactId);
+            if (signalContact == null
+                    || !UserContactStatusEnum.FRIEND.getStatus().equals(signalContact.getStatus())) {
+                throw new AppException("您与对方不是好友关系");
+            }
+        }
         // RTC 信令只能由当前成对通话锁的双方在单聊会话中发送，会话 id 以通话锁为准（不依赖会话 id 生成规则）
-        String sessionId = messageTypeEnum == MessageTypeEnum.RTC_SIGNAL
-                ? requireRtcSessionId(senderUserId, contactId, contactTypeEnum)
-                : check.sessionId();
-        // 如果是音视频通话
-        if (messageTypeEnum == MessageTypeEnum.VIDEO_CALL || messageTypeEnum == MessageTypeEnum.VOICE_CALL) {
+        RtcLockPair rtcLocks = messageTypeEnum == MessageTypeEnum.RTC_SIGNAL
+                ? requireRtcLocks(senderUserId, contactId, contactTypeEnum)
+                : null;
+        String sessionId = rtcLocks != null ? rtcLocks.sessionId() : check.sessionId();
+        // 音视频通话先校验呼叫条件；加锁放到消息插入后，锁里记录本次通话消息 id 以区分新旧通话
+        boolean isCallMessage = messageTypeEnum == MessageTypeEnum.VIDEO_CALL
+                || messageTypeEnum == MessageTypeEnum.VOICE_CALL;
+        if (isCallMessage) {
             if (contactTypeEnum != UserContactTypeEnum.USER) {
                 throw new AppException("目前仅支持好友间音视频通话");
+            }
+            // 被删除/拉黑后对方行状态会变化，校验时只确认了当前用户一侧，这里补查双方仍是好友
+            UserContact reverseContact = userContactMapper.findByUserIdAndContactId(contactId, senderUserId);
+            if (reverseContact == null
+                    || !UserContactStatusEnum.FRIEND.getStatus().equals(reverseContact.getStatus())) {
+                throw new AppException("您与对方不是好友关系");
             }
             if (redisUtils.getHeartbeat(contactId) == null) {
                 throw new AppException("对方不在线");
             }
-            // 尝试给通话双方加锁，加锁失败说明正在通话
-            if (!redisUtils.tryRtcLock(senderUserId, sessionId, contactId)) {
-                throw new AppException("对方忙");
-            }
-            if (!redisUtils.tryRtcLock(contactId, sessionId, senderUserId)) {
-                // 因为对方正在通话，无法建立连接，释放刚刚获取的呼叫方锁
-                redisUtils.rtcUnlock(senderUserId);
-                throw new AppException("对方忙");
-            }
-            // 后续校验或数据库写入失败回滚时释放双方通话锁，避免把双方锁到 TTL 过期
-            releaseRtcLocksOnRollback(senderUserId, contactId);
         }
         // RTC 信令不落库也不需要接收方备注；只在普通消息时查接收方设置的反向联系人
         UserContact contact = isRtcSignal ? null
@@ -313,6 +320,22 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         // 如果是webrtc信令消息，不需要插入到数据库
         if (messageTypeEnum != MessageTypeEnum.RTC_SIGNAL) {
             chatMessageMapper.insert(chatMessage);
+            if (isCallMessage) {
+                Long callMessageId = chatMessage.getMessageId();
+                // 加锁成功后直接用返回值做回滚释放，不再重新 getRtcLock，避免期间锁过期后被别人的新锁覆盖导致误删
+                String senderLock = redisUtils.tryRtcLockReturningValue(senderUserId, sessionId, contactId, callMessageId);
+                if (senderLock == null) {
+                    throw new AppException("对方忙");
+                }
+                String contactLock = redisUtils.tryRtcLockReturningValue(contactId, sessionId, senderUserId, callMessageId);
+                if (contactLock == null) {
+                    // 因为对方正在通话，无法建立连接，释放刚刚获取的呼叫方锁
+                    redisUtils.rtcUnlockIfEquals(senderUserId, senderLock);
+                    throw new AppException("对方忙");
+                }
+                // 后续数据库写入失败回滚时释放双方通话锁，避免把双方锁到 TTL 过期
+                releaseRtcLocksOnRollback(senderUserId, contactId, senderLock, contactLock);
+            }
             for (Integer recordFileId : recordFileIds) {
                 chatMessageMapper.insertRecordFile(chatMessage.getMessageId(), recordFileId);
             }
@@ -326,7 +349,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                 lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? senderNickname + ": " : "") + lastMessage;
             }
             if (lastMessage != null && lastMessage.length() > 2000) {
-                lastMessage = lastMessage.substring(0, 2000);
+                lastMessage = StringTools.substringByChars(lastMessage, 2000);
             }
             // 如果是用户发送的消息，收集对应指标
             if (chatMessage.getSendUserId() != null) {
@@ -338,7 +361,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             updateWrapper.set(ChatSession::getLastReceiveTime, now);
             chatSessionMapper.update(updateWrapper);
         } else {
-            isCallEndSignal = handleRtcSignal(chatMessage, senderUserId, contactId, sessionId, messageContent);
+            isCallEndSignal = handleRtcSignal(chatMessage, senderUserId, contactId, sessionId, messageContent, rtcLocks);
         }
         ChatMessageRes res = BeanUtil.copyProperties(chatMessage, ChatMessageRes.class);
         res.setSendUserNickname(senderNickname);
@@ -367,15 +390,16 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         return res;
     }
 
-    // 事务未提交成功(校验失败/回滚)时释放通话锁
-    private void releaseRtcLocksOnRollback(String senderUserId, String contactId) {
+    // 事务未提交成功(校验失败/回滚)时释放通话锁（只删本次加锁写入的锁值）
+    private void releaseRtcLocksOnRollback(String senderUserId, String contactId,
+                                           String senderLockData, String contactLockData) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCompletion(int status) {
                     if (status != STATUS_COMMITTED) {
-                        redisUtils.rtcUnlock(senderUserId);
-                        redisUtils.rtcUnlock(contactId);
+                        redisUtils.rtcUnlockIfEquals(senderUserId, senderLockData);
+                        redisUtils.rtcUnlockIfEquals(contactId, contactLockData);
                     }
                 }
             });
@@ -439,9 +463,57 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
     }
 
+    // 一次读取并校验成对通话锁，后续信令处理复用该快照避免读到新通话的锁
+    private RtcLockPair requireRtcLocks(String senderUserId, String contactId, UserContactTypeEnum contactTypeEnum) {
+        if (contactTypeEnum != UserContactTypeEnum.USER) {
+            throw new AppException("通话不存在");
+        }
+        String senderLockRaw = redisUtils.getRtcLock(senderUserId);
+        String contactLockRaw = redisUtils.getRtcLock(contactId);
+        JSONObject senderLock = ChannelContextUtils.parseRtcLock(senderLockRaw);
+        JSONObject contactLock = ChannelContextUtils.parseRtcLock(contactLockRaw);
+        String sessionId = senderLock == null ? null : senderLock.getStr("sessionId");
+        if (StringTools.isEmpty(sessionId) || contactLock == null
+                || !sessionId.equals(contactLock.getStr("sessionId"))
+                || !contactId.equals(senderLock.getStr("contactId"))
+                || !senderUserId.equals(contactLock.getStr("contactId"))
+                || !java.util.Objects.equals(senderLock.getLong("callMessageId"),
+                contactLock.getLong("callMessageId"))) {
+            throw new AppException("通话不存在");
+        }
+        return new RtcLockPair(senderLockRaw, contactLockRaw, sessionId, senderLock.getLong("callMessageId"));
+    }
+
+    private record RtcLockPair(String senderLock, String contactLock, String sessionId, Long callMessageId) {
+    }
+
+    // 新锁记录了本次通话消息 id，信令里的 messageId 不匹配说明是上一通电话的迟到信令（旧锁无该字段时按旧逻辑放行）
+    private boolean isStaleCallSignal(Long signalMessageId, RtcLockPair rtcLocks) {
+        Long callMessageId = rtcLocks.callMessageId();
+        return callMessageId != null && !callMessageId.equals(signalMessageId);
+    }
+
+    // 通话消息必须属于当前会话且类型为音视频通话，防止用其它消息 id 覆盖 data
+    private boolean isCallMessageInPair(Long messageId, String sessionId, String senderUserId, String contactId) {
+        if (messageId == null) {
+            return false;
+        }
+        ChatMessage callMessage = chatMessageMapper.selectById(messageId);
+        if (callMessage == null || !sessionId.equals(callMessage.getSessionId())) {
+            return false;
+        }
+        boolean callType = MessageTypeEnum.VIDEO_CALL.getType().equals(callMessage.getMessageType())
+                || MessageTypeEnum.VOICE_CALL.getType().equals(callMessage.getMessageType());
+        if (!callType) {
+            return false;
+        }
+        return (senderUserId.equals(callMessage.getSendUserId()) && contactId.equals(callMessage.getContactId()))
+                || (contactId.equals(callMessage.getSendUserId()) && senderUserId.equals(callMessage.getContactId()));
+    }
+
     // 处理webrtc信令：返回是否为有效的挂断信令
     private boolean handleRtcSignal(ChatMessage chatMessage, String senderUserId, String contactId,
-                                    String sessionId, String messageContent) {
+                                    String sessionId, String messageContent, RtcLockPair rtcLocks) {
         JSONObject rtcSignal;
         try {
             rtcSignal = JSONUtil.parseObj(messageContent);
@@ -451,22 +523,21 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         Object signalType = rtcSignal.get("type");
         JSONObject signalData = rtcSignal.getJSONObject("data");
         if (RTCSignalEnum.CALL_END.getType().equals(signalType)) {
-            return handleCallEnd(chatMessage, senderUserId, contactId, sessionId, signalData);
+            return handleCallEnd(chatMessage, senderUserId, contactId, sessionId, signalData, rtcLocks);
         }
         // 被叫接听并发送 answer 后延长双方锁，避免慢速 ICE 期间响铃锁过期
-        if (RTCSignalEnum.ANSWER.getType().equals(signalType)) {
-            if (hasRtcLockPair(senderUserId, contactId, sessionId)) {
-                redisUtils.extendRtcLock(senderUserId);
-                redisUtils.extendRtcLock(contactId);
-            }
+        if (RTCSignalEnum.ANSWER.getType().equals(signalType) && rtcLocks != null) {
+            redisUtils.rtcExtendIfEquals(senderUserId, rtcLocks.senderLock());
+            redisUtils.rtcExtendIfEquals(contactId, rtcLocks.contactLock());
         }
-        if (RTCSignalEnum.ESTABLISHED.getType().equals(signalType)) {
-            // 仅当双方通话锁都指向对方且属于本会话时才记录开始时间，防止伪造信令
-            if (signalData != null && hasRtcLockPair(senderUserId, contactId, sessionId)) {
-                redisUtils.setRtcStartTime(sessionId, signalData.get("messageId"));
+        if (RTCSignalEnum.ESTABLISHED.getType().equals(signalType) && signalData != null && rtcLocks != null) {
+            Long messageId = signalData.getLong("messageId");
+            if (!isStaleCallSignal(messageId, rtcLocks)
+                    && isCallMessageInPair(messageId, sessionId, senderUserId, contactId)) {
+                redisUtils.setRtcStartTime(sessionId, messageId);
                 // 接通后把响铃短锁延长为正常通话时长
-                redisUtils.extendRtcLock(senderUserId);
-                redisUtils.extendRtcLock(contactId);
+                redisUtils.rtcExtendIfEquals(senderUserId, rtcLocks.senderLock());
+                redisUtils.rtcExtendIfEquals(contactId, rtcLocks.contactLock());
             }
         }
         return false;
@@ -474,22 +545,28 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
 
     // 挂断：必须确认发送方持有与当前联系人的通话锁才释放双方锁，避免任意好友伪造挂断清掉别人的锁
     private boolean handleCallEnd(ChatMessage chatMessage, String senderUserId, String contactId,
-                                  String sessionId, JSONObject signalData) {
-        JSONObject senderLock = parseRtcLock(redisUtils.getRtcLock(senderUserId));
-        if (senderLock == null || !contactId.equals(senderLock.getStr("contactId"))
-                || !sessionId.equals(senderLock.getStr("sessionId"))) {
+                                  String sessionId, JSONObject signalData, RtcLockPair rtcLocks) {
+        if (rtcLocks == null) {
             return false;
         }
-        redisUtils.rtcUnlock(senderUserId);
-        redisUtils.rtcUnlock(contactId);
+        Long signalMessageId = signalData == null ? null : signalData.getLong("messageId");
+        // 上一通电话的迟到/重复挂断信令不能释放新通话的锁和开始时间
+        if (isStaleCallSignal(signalMessageId, rtcLocks)) {
+            throw new AppException("通话不存在");
+        }
+        redisUtils.rtcUnlockIfEquals(senderUserId, rtcLocks.senderLock());
+        redisUtils.rtcUnlockIfEquals(contactId, rtcLocks.contactLock());
         String rtcDataStr = redisUtils.removeRtcStartTime(sessionId);
-        Long messageId = signalData == null ? null : signalData.getLong("messageId");
+        Long messageId = null;
         JSONObject callData = new JSONObject();
         if (!StringTools.isEmpty(rtcDataStr)) {
             // 接通后挂断：正常挂断或异常挂断
             JSONObject rtcData = JSONUtil.parseObj(rtcDataStr);
-            if (messageId == null) {
-                messageId = rtcData.getLong("messageId");
+            Long storedMessageId = rtcData.getLong("messageId");
+            if (isCallMessageInPair(signalMessageId, sessionId, senderUserId, contactId)) {
+                messageId = signalMessageId;
+            } else if (isCallMessageInPair(storedMessageId, sessionId, senderUserId, contactId)) {
+                messageId = storedMessageId;
             }
             long startTime = rtcData.getLong("startTime");
             callData.set("startTime", startTime);
@@ -498,10 +575,13 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             callData.set("status", abnormal ? CallStatusEnum.ABNORMAL.getStatus() : CallStatusEnum.NORMAL.getStatus());
         } else {
             // 未接通挂断（拒绝接听/取消呼叫）
+            if (isCallMessageInPair(signalMessageId, sessionId, senderUserId, contactId)) {
+                messageId = signalMessageId;
+            }
             callData.set("status", CallStatusEnum.REJECT.getStatus());
         }
         if (messageId != null) {
-            // 只允许更新本会话内的消息，防止越权篡改他人消息
+            // 只允许更新本会话内的通话消息，防止越权篡改他人消息
             chatMessageMapper.updateMessageDataInSession(messageId, sessionId, callData.toString());
             // 更新推送消息的data，让聊天页实时刷新通话状态
             chatMessage.setData(callData.toString());
@@ -509,38 +589,4 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         return true;
     }
 
-    // 校验成对通话锁并返回锁里的会话会话 id，锁不存在或不是单聊直接拒绝
-    private String requireRtcSessionId(String senderUserId, String contactId, UserContactTypeEnum contactTypeEnum) {
-        if (contactTypeEnum != UserContactTypeEnum.USER) {
-            throw new AppException("通话不存在");
-        }
-        JSONObject senderLock = parseRtcLock(redisUtils.getRtcLock(senderUserId));
-        String sessionId = senderLock == null ? null : senderLock.getStr("sessionId");
-        if (StringTools.isEmpty(sessionId) || !hasRtcLockPair(senderUserId, contactId, sessionId)) {
-            throw new AppException("通话不存在");
-        }
-        return sessionId;
-    }
-
-    // 双方通话锁都存在、属于同一会话且互相指向对方
-    private boolean hasRtcLockPair(String senderUserId, String contactId, String sessionId) {
-        JSONObject senderLock = parseRtcLock(redisUtils.getRtcLock(senderUserId));
-        JSONObject contactLock = parseRtcLock(redisUtils.getRtcLock(contactId));
-        return senderLock != null && contactLock != null
-                && sessionId.equals(senderLock.getStr("sessionId"))
-                && sessionId.equals(contactLock.getStr("sessionId"))
-                && contactId.equals(senderLock.getStr("contactId"))
-                && senderUserId.equals(contactLock.getStr("contactId"));
-    }
-
-    private JSONObject parseRtcLock(String data) {
-        if (StringTools.isEmpty(data)) {
-            return null;
-        }
-        try {
-            return JSONUtil.parseObj(data);
-        } catch (Exception e) {
-            return null;
-        }
-    }
 }

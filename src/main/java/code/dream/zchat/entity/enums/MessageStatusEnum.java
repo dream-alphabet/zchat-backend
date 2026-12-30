@@ -9,7 +9,6 @@ import lombok.RequiredArgsConstructor;
 @Getter
 @RequiredArgsConstructor
 public enum MessageStatusEnum {
-    SENDING(0, "发送中"),
     SENT(1, "已发送"),
     RECALLED(2, "已撤回");
 

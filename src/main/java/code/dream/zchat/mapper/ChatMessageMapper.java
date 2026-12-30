@@ -45,7 +45,8 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     List<UnreadCountDO> getUnreadCount(@Param("userId") String userId,
                                        @Param("lastOffTime") Long lastOffTime);
 
-    @Update("update chat_message set data = #{data} where message_id = #{messageId} and session_id = #{sessionId}")
+    @Update("update chat_message set data = #{data} where message_id = #{messageId} and session_id = #{sessionId} "
+            + "and message_type in (2, 3)")
     void updateMessageDataInSession(@Param("messageId") Long messageId, @Param("sessionId") String sessionId, @Param("data") String data);
 
     /**
@@ -56,6 +57,7 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
             + "left join user_contact uc on cm.contact_type = 1 "
             + "and uc.user_id = #{userId} and uc.contact_type = 1 and uc.contact_id = cm.contact_id and uc.status = 1 "
             + "where cm.file_id = #{fileId} and cm.status = 1 "
+            + "and (csu.clear_time = 0 or cm.send_time >= csu.clear_time) "
             + "and (cm.contact_type = 0 or (uc.contact_id is not null and cm.send_time >= uc.create_time))")
     int countDirectFileAccess(@Param("fileId") Integer fileId, @Param("userId") String userId);
 
@@ -69,6 +71,7 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
             + "where cm.file_id in "
             + "<foreach collection='fileIds' item='fid' open='(' separator=',' close=')'>#{fid}</foreach> "
             + "and cm.status = 1 "
+            + "and (csu.clear_time = 0 or cm.send_time >= csu.clear_time) "
             + "and (cm.contact_type = 0 or (uc.contact_id is not null and cm.send_time >= uc.create_time))"
             + "</script>")
     List<Integer> selectDirectAccessibleFileIds(@Param("fileIds") Collection<Integer> fileIds,
@@ -84,6 +87,7 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
             + "and uc.user_id = #{userId} and uc.contact_type = 1 and uc.contact_id = cm.contact_id and uc.status = 1 "
             + "where crf.file_id = #{fileId} and cm.message_type = 8 and cm.status = 1 "
             + "and json_extract(cm.data, '$.fileAccessVerified') = 1 "
+            + "and (csu.clear_time = 0 or cm.send_time >= csu.clear_time) "
             + "and (cm.contact_type = 0 or (uc.contact_id is not null and cm.send_time >= uc.create_time))")
     int countSnapshotFileAccess(@Param("fileId") Integer fileId, @Param("userId") String userId);
 
@@ -93,10 +97,8 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     @org.apache.ibatis.annotations.Select("select file_id from chat_record_file where message_id = #{messageId}")
     List<Integer> selectRecordFileIds(@Param("messageId") Long messageId);
 
-    @Delete("delete crf from chat_record_file crf join chat_message cm on cm.message_id = crf.message_id "
-            + "where cm.session_id = #{sessionId}")
-    void deleteRecordFileBySessionId(@Param("sessionId") String sessionId);
+    @Delete("delete from chat_record_file where message_id = #{messageId}")
+    void deleteRecordFileByMessageId(@Param("messageId") Long messageId);
 
-    @Delete("delete from chat_message where session_id = #{sessionId}")
-    void deleteBySessionId(@Param("sessionId") String sessionId);
+
 }

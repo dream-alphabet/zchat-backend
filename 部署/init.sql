@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS `chat_session_user` (
   `user_id` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '用户ID',
   `contact_id` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '联系人ID',
   `session_id` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '会话ID',
+  `clear_time` bigint NOT NULL DEFAULT '0' COMMENT '用户清空会话时间(0表示未清空)',
   PRIMARY KEY (`user_id`,`contact_id`) USING BTREE,
   KEY `idx_user_id` (`user_id`) USING BTREE,
   KEY `idx_session_id` (`session_id`) USING BTREE
@@ -98,8 +99,9 @@ CREATE TABLE IF NOT EXISTS `group_info` (
   `join_type` tinyint(1) NOT NULL DEFAULT '1' COMMENT '0:直接加入 1:需要验证',
   `status` tinyint(1) NOT NULL DEFAULT '0' COMMENT '状态 0:正常 1:解散',
   `create_time` bigint NOT NULL COMMENT '创建时间',
+  `active_group_name` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci GENERATED ALWAYS AS (if((`status` = 0),`group_name`,NULL)) STORED COMMENT '仅正常群有值，用于正常群名唯一、已解散群不占用群名',
   PRIMARY KEY (`group_id`) USING BTREE,
-  UNIQUE KEY `uk_group_name` (`group_name`),
+  UNIQUE KEY `uk_active_group_name` (`active_group_name`),
   FULLTEXT KEY `idx_ft_group_name` (`group_name`) /*!50100 WITH PARSER `ngram` */ 
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=DYNAMIC COMMENT='群组表';
 

@@ -53,13 +53,6 @@ public class ChatFileService {
     }
 
     /**
-     * 查询/创建 chat_file 记录，并把新文件写入磁盘（所在事务回滚时删除文件）
-     */
-    public ChatFile saveDedup(MultipartFile file, FileTypeEnum fileType, String folder) {
-        return savePrepared(prepare(file, fileType, folder));
-    }
-
-    /**
      * 把已预处理的文件写入数据库并落成正式文件
      */
     public ChatFile savePrepared(PreparedFile prepared) {
@@ -71,7 +64,8 @@ public class ChatFileService {
         String tempPath = prepared.tempPath();
         boolean moved = false;
         try {
-            ChatFile existing = chatFileMapper.getByHashAndSize(fileHash, fileSize);
+            // 用锁定读复用记录：锁住到事务提交，避免孤儿清理任务在引用写入前删掉该记录和磁盘文件
+            ChatFile existing = chatFileMapper.getByHashAndSizeForUpdate(fileHash, fileSize);
             if (existing != null) {
                 moved = ensureExistingFile(existing, tempPath, targetDir, originalFilename, fileType);
                 return existing;

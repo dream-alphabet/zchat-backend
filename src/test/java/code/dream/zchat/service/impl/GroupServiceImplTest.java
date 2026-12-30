@@ -64,6 +64,27 @@ class GroupServiceImplTest {
         UserContextUtils.removeUser();
     }
 
+    // 群解散后原成员不能继续查看群设置/成员列表
+    @Test
+    void dissolvedGroupMemberCannotReadSettings() {
+        code.dream.zchat.entity.po.UserContact member = new code.dream.zchat.entity.po.UserContact();
+        member.setUserId("U1");
+        member.setContactId("G1");
+        member.setStatus(code.dream.zchat.entity.enums.UserContactStatusEnum.FRIEND.getStatus());
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(member);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setStatus(code.dream.zchat.entity.enums.GroupStatusEnum.DISSOLVE.getStatus());
+        when(groupMapper.selectById("G1")).thenReturn(group);
+
+        assertThatThrownBy(() -> service.getGroupSettings("G1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("群聊已解散");
+        assertThatThrownBy(() -> service.searchMember("G1", "a"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("群聊已解散");
+    }
+
     // 应用层校验：同名群直接拒绝
     @Test
     void createGroupDuplicateNameRejected() {

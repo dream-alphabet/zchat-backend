@@ -98,7 +98,16 @@ public class RedisUtils {
 
     /**
      * token TTL 低于阈值时才续期，避免每个请求都写 Redis
+     * 条件判断和延长都在同一个 Lua 脚本里完成：key 已被 logout 删除时不会重建，避免复活已退出的 token。
+     * KEYS[1] = token 用户信息 key，KEYS[2] = userId -> token 索引 key（两者一起延长，避免退出登录时找不到 token 删除）
      */
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> REFRESH_TOKEN_TTL_IF_EXISTS_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "if redis.call('exists', KEYS[1]) == 1 and redis.call('ttl', KEYS[1]) < tonumber(ARGV[1]) then "
+                            + "redis.call('expire', KEYS[1], ARGV[2]) "
+                            + "if redis.call('exists', KEYS[2]) == 1 then redis.call('expire', KEYS[2], ARGV[2]) end "
+                            + "return 1 end; return 0", Long.class);
+
     public void refreshTokenIfNeeded(User user, String token) {
         long now = System.currentTimeMillis();
         Long lastChecked = tokenTtlCheckedAt.get(token);
@@ -106,14 +115,16 @@ public class RedisUtils {
             return;
         }
         if (tokenTtlCheckedAt.size() > 10000) {
-            tokenTtlCheckedAt.entrySet().removeIf(e -> now - e.getValue() >= TOKEN_TTL_CHECK_INTERVAL_MS);
+            // 每次只清一小批过期项，避免一次全表扫描造成尖刺
+            tokenTtlCheckedAt.entrySet().stream()
+                    .filter(e -> now - e.getValue() >= TOKEN_TTL_CHECK_INTERVAL_MS)
+                    .limit(100)
+                    .forEach(e -> tokenTtlCheckedAt.remove(e.getKey(), e.getValue()));
         }
         tokenTtlCheckedAt.put(token, now);
-        Long ttl = redisTemplate.getExpire(TOKEN_REDIS_KEY + token, TimeUnit.SECONDS);
-        // key 不存在（ttl<0，可能刚被 logout 删除）时不重建，避免复活已退出登录的 token
-        if (ttl != null && ttl > 0 && ttl < 24 * 60 * 60) {
-            refreshToken(user, token);
-        }
+        redisTemplate.execute(REFRESH_TOKEN_TTL_IF_EXISTS_SCRIPT,
+                java.util.List.of(TOKEN_REDIS_KEY + token, USER_TOKEN_KEY + user.getUserId()),
+                String.valueOf(24 * 60 * 60), String.valueOf(TOKEN_EXPIRE_TIME));
     }
 
     /**
@@ -142,26 +153,38 @@ public class RedisUtils {
     }
 
     /**
-     * 尝试音视频通话加锁(一个用户同时只能跟一个人通话)
-     * @param userId 用户id
-     * @param sessionId 会话id
-     * @param contactId 联系人id
-     * @return 是否加锁成功
+     * 尝试音视频通话加锁(一个用户同时只能跟一个人通话)，成功时返回写入的锁值，失败返回 null。
+     * 调用方回滚释放时直接用返回值，不再重新 getRtcLock，避免读到别人的新锁
      */
-    public boolean tryRtcLock(String userId, String sessionId, String contactId) {
+    public String tryRtcLockReturningValue(String userId, String sessionId, String contactId, Long callMessageId) {
         JSONObject data = new JSONObject();
         data.set("sessionId", sessionId);
         data.set("contactId", contactId);
+        // 本次通话消息id：连续两次相同双方的通话 sessionId 相同，靠它区分新旧通话，丢弃旧通话迟到信令
+        data.set("callMessageId", callMessageId);
+        // 锁唯一标识：区分旧锁与新锁
+        data.set("token", java.util.UUID.randomUUID().toString());
+        String lockValue = data.toString();
         // 响铃阶段锁 120 秒（长于客户端 60 秒响铃超时，覆盖慢接听），收到 answer/established 后再延长
         return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(
-                RTC_LOCK + userId, data.toString(), 120, TimeUnit.SECONDS));
+                RTC_LOCK + userId, lockValue, 120, TimeUnit.SECONDS)) ? lockValue : null;
     }
 
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> RTC_EXTEND_IF_EQUALS_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end; "
+                            + "return 0", Long.class);
+
     /**
-     * 通话接通后把双方锁延长到 2 小时
+     * 仅当锁值仍与校验时一致才续期，避免旧信令给新通话续期
      */
-    public void extendRtcLock(String userId) {
-        redisTemplate.expire(RTC_LOCK + userId, 2, TimeUnit.HOURS);
+    public boolean rtcExtendIfEquals(String userId, String expectedData) {
+        if (StringTools.isEmpty(expectedData)) {
+            return false;
+        }
+        Long extended = redisTemplate.execute(RTC_EXTEND_IF_EQUALS_SCRIPT,
+                java.util.List.of(RTC_LOCK + userId), expectedData, String.valueOf(2 * 60 * 60));
+        return extended != null && extended > 0;
     }
 
     /**
@@ -188,15 +211,21 @@ public class RedisUtils {
         redisTemplate.delete(LOGIN_LOCK_KEY + userId);
     }
 
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> RTC_UNLOCK_IF_EQUALS_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end; "
+                            + "return 0", Long.class);
+
     /**
-     * 音视频通话解锁
-     * @param userId 用户id
-     * @return 记录的通话数据
+     * 仅当锁值仍是之前读到的值时才删除，避免旧挂断请求/断线清理删掉新通话的锁
      */
-    public String rtcUnlock(String userId) {
-        String data = redisTemplate.opsForValue().get(RTC_LOCK + userId);
-        redisTemplate.delete(RTC_LOCK + userId);
-        return data;
+    public boolean rtcUnlockIfEquals(String userId, String expectedData) {
+        if (StringTools.isEmpty(expectedData)) {
+            return false;
+        }
+        Long removed = redisTemplate.execute(RTC_UNLOCK_IF_EQUALS_SCRIPT,
+                java.util.List.of(RTC_LOCK + userId), expectedData);
+        return removed != null && removed > 0;
     }
 
     /**

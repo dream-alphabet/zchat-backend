@@ -88,6 +88,20 @@ public class StringTools {
     }
 
     /**
+     * 按 UTF-16 长度截断，避免把 emoji 等代理对切成孤立代理导致 utf8mb4 写入失败
+     */
+    public static String substringByChars(String str, int maxLength) {
+        if (str == null || str.length() <= maxLength) {
+            return str;
+        }
+        int end = maxLength;
+        if (Character.isHighSurrogate(str.charAt(end - 1))) {
+            end--;
+        }
+        return str.substring(0, end);
+    }
+
+    /**
      * md5加密
      * @param str 待加密字符串
      * @return 加密后字符串

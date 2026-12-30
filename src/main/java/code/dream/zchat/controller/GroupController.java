@@ -5,7 +5,10 @@ import code.dream.zchat.entity.req.group.UpdateGroupReq;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.entity.res.group.GetGroupSettingsRes;
+import code.dream.zchat.exception.AppException;
 import code.dream.zchat.service.IGroupService;
+import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.utils.UserContextUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -28,10 +31,15 @@ import java.util.List;
 @Validated
 public class GroupController {
     private final IGroupService groupService;
+    private final RedisUtils redisUtils;
 
     @PostMapping(value = "/create", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "创建群聊")
     public Result<String> createGroup(@Validated CreateGroupReq createGroupReq) {
+        String userId = UserContextUtils.getUser().getUserId();
+        if (!redisUtils.tryInc("rate:group:create:" + userId, 5, 60)) {
+            throw new AppException("创建群聊过于频繁，请稍后再试");
+        }
         groupService.createGroup(createGroupReq);
         return Result.success("success");
     }

@@ -17,8 +17,6 @@ import java.util.List;
  * @since 2026-03-14
  */
 public interface ChatFileMapper extends BaseMapper<ChatFile> {
-    ChatFile getByHashAndSize(String hash, long size);
-
     /**
      * 锁定读：并发插入相同文件撞唯一键后，读取已存在记录（普通快照读在 RR 隔离级别下看不到）
      */

@@ -47,32 +47,42 @@ public class FileController {
     // 仅这些媒体扩展名允许浏览器内联展示；其余（如 .html/.svg）一律作为附件下载，避免同源脚本执行
     private static final java.util.Set<String> INLINE_EXTS = java.util.Set.of(
             "jpg", "jpeg", "png", "gif", "webp", "bmp", "mp4");
+    // key = userId|folder|name，同时建两个倒排索引，evict 时按索引清理，避免全量扫描
     private static final ConcurrentHashMap<String, Long> accessCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, java.util.Set<String>> USER_KEYS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, java.util.Set<String>> FILE_KEYS = new ConcurrentHashMap<>();
 
     // 关系/权限变更后清理该用户的文件鉴权缓存
     public static void evictUser(String userId) {
         if (userId == null) {
             return;
         }
-        String prefix = userId + "|";
-        accessCache.keySet().removeIf(key -> key.startsWith(prefix));
+        java.util.Set<String> keys = USER_KEYS.remove(userId);
+        if (keys == null) {
+            return;
+        }
+        for (String key : keys) {
+            accessCache.remove(key);
+        }
+        removeFromIndexes(keys);
     }
 
     // 消息撤回后清理该文件的所有用户鉴权缓存（含视频封面别名）
     public static void evictFile(String folder, int fileId) {
-        String marker = "|" + folder + "|" + fileId;
-        accessCache.keySet().removeIf(key -> {
-            int index = key.indexOf(marker);
-            if (index < 0) {
-                return false;
-            }
-            int next = index + marker.length();
-            if (next >= key.length()) {
-                return true;
-            }
-            char c = key.charAt(next);
-            return c == '.' || c == '_';
-        });
+        java.util.Set<String> keys = FILE_KEYS.remove(fileId);
+        if (keys == null) {
+            return;
+        }
+        for (String key : keys) {
+            accessCache.remove(key);
+        }
+        removeFromIndexes(keys);
+    }
+
+    private static void clearAccessCache() {
+        accessCache.clear();
+        USER_KEYS.clear();
+        FILE_KEYS.clear();
     }
 
     private final RedisUtils redisUtils;
@@ -131,7 +141,7 @@ public class FileController {
     }
 
     // 头像无需缓存；背景/消息/朋友圈媒体按用户+文件夹+文件名缓存成功判权结果
-    private boolean canAccessCached(String folder, String name, String userId) {
+    boolean canAccessCached(String folder, String name, String userId) {
         if ("avatar".equals(folder)) {
             return true;
         }
@@ -146,16 +156,64 @@ public class FileController {
         }
         boolean allowed = canAccess(folder, name, userId);
         if (allowed) {
+            // 先清理过期项，仍超限再整体清空，避免周期性全量缓存失效
             if (accessCache.size() > 5000) {
-                // 先清理过期项，仍超限再整体清空，避免周期性全量缓存失效
-                accessCache.entrySet().removeIf(e -> e.getValue() <= now);
+                java.util.List<String> evicted = new java.util.ArrayList<>();
+                accessCache.entrySet().removeIf(e -> {
+                    if (e.getValue() <= now) {
+                        evicted.add(e.getKey());
+                        return true;
+                    }
+                    return false;
+                });
                 if (accessCache.size() > 5000) {
-                    accessCache.clear();
+                    clearAccessCache();
+                } else if (!evicted.isEmpty()) {
+                    // 只移除被真正删掉的 key，避免全量 retainAll 扫描整个倒排索引
+                    removeFromIndexes(evicted);
                 }
             }
             accessCache.put(key, now + ACCESS_CACHE_TTL_MS);
+            USER_KEYS.computeIfAbsent(userId, k -> ConcurrentHashMap.newKeySet()).add(key);
+            Integer fileId = parseFileId(name);
+            if (fileId != null) {
+                FILE_KEYS.computeIfAbsent(fileId, k -> ConcurrentHashMap.newKeySet()).add(key);
+            }
         }
         return allowed;
+    }
+
+    private static void removeFromIndexes(java.util.Collection<String> keys) {
+        for (String key : keys) {
+            int first = key.indexOf('|');
+            int second = first < 0 ? -1 : key.indexOf('|', first + 1);
+            if (first <= 0 || second <= 0) {
+                continue;
+            }
+            java.util.Set<String> userKeys = USER_KEYS.get(key.substring(0, first));
+            if (userKeys != null) {
+                userKeys.remove(key);
+            }
+            Integer fileId = parseFileId(key.substring(second + 1));
+            if (fileId != null) {
+                java.util.Set<String> fileKeys = FILE_KEYS.get(fileId);
+                if (fileKeys != null) {
+                    fileKeys.remove(key);
+                }
+            }
+        }
+    }
+
+    private static Integer parseFileId(String name) {
+        Matcher matcher = LEADING_ID.matcher(name);
+        if (!matcher.find()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(matcher.group(1));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**
@@ -174,14 +232,8 @@ public class FileController {
         if (!"messages".equals(folder) && !"moments".equals(folder)) {
             return false;
         }
-        Matcher matcher = LEADING_ID.matcher(name);
-        if (!matcher.find()) {
-            return false;
-        }
-        int fileId;
-        try {
-            fileId = Integer.parseInt(matcher.group(1));
-        } catch (NumberFormatException e) {
+        Integer fileId = parseFileId(name);
+        if (fileId == null) {
             return false;
         }
         if ("messages".equals(folder)) {

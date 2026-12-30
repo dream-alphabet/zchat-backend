@@ -51,7 +51,6 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
     private final UserContactApplyMapper userContactApplyMapper;
     private final ChatSessionMapper chatSessionMapper;
     private final ChatSessionUserMapper chatSessionUserMapper;
-    private final ChatMessageMapper chatMessageMapper;
     private final ChannelContextUtils channelContextUtils;
     private final IChatSessionService chatSessionService;
 
@@ -134,7 +133,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
                 throw new AppException("用户不存在");
             }
             if (JoinTypeEnum.DIRECT_ADD.getType().equals(contact.getJoinType())) {
-                addContact(currUserId, contactId, contactTypeEnum.getType(), null, null, null, null);
+                // 直接添加也要保留申请时填写的备注和朋友圈权限
+                addContact(currUserId, contactId, contactTypeEnum.getType(),
+                        sendApplyReq.getApplyRemark(), applyPermission, null, null);
                 return JoinTypeEnum.DIRECT_ADD.getType();
             }
         } else if (contactTypeEnum == UserContactTypeEnum.GROUP) {
@@ -317,7 +318,13 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         }
         String userId = UserContextUtils.getUser().getUserId();
         UserContact userContact = userContactMapper.findByUserIdAndContactId(userId, contactId);
-        if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+        boolean friend = userContact != null
+                && UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus());
+        // 被对方删除后仍可移除自己的只读历史会话（只清自己视角，不反向覆盖对方状态）
+        boolean historyOnly = userContact != null
+                && UserContactStatusEnum.BE_DELETED.getStatus().equals(userContact.getStatus())
+                && contactTypeEnum == UserContactTypeEnum.USER;
+        if (!friend && !historyOnly) {
             throw new AppException("你和对方并不是好友");
         }
         // 校验类型与联系人真实类型一致，防止好友/群类型错配导致只删单边或退群后仍收推送
@@ -332,25 +339,21 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
                 throw new AppException("请先解散群聊");
             }
         }
-        // 删除会话
-        chatSessionUserMapper.deleteSessionUser(userId, contactId);
         userContactMapper.updateUserContactStatus(userId, contactId, UserContactStatusEnum.DELETE.getStatus());
         // 权限已变化，清理双方的文件鉴权缓存（避免 10 秒内仍可访问对方媒体）
         FileController.evictUser(userId);
         if (contactTypeEnum == UserContactTypeEnum.USER) {
-            String sessionId = StringTools.getChatSessionId(new String[]{userId, contactId});
-            chatMessageMapper.deleteRecordFileBySessionId(sessionId);
-            chatMessageMapper.deleteBySessionId(sessionId);
-            chatSessionMapper.deleteById(sessionId);
-            chatSessionUserMapper.deleteSessionUser(contactId, userId);
-            userContactMapper.updateUserContactStatus(contactId, userId, UserContactStatusEnum.BE_DELETED.getStatus());
-            FileController.evictUser(contactId);
-            // 通知双方清理本地联系人和会话（含自己的其他设备）
-            TransactionUtils.afterCommit(() -> {
-                channelContextUtils.sendDeleteContact(userId, contactId, contactType);
-                channelContextUtils.sendDeleteContact(contactId, userId, contactType);
-            });
+            // 单方删除好友：只清空删除方视角并隐藏其会话入口，保留对方历史消息和文件
+            long clearTime = System.currentTimeMillis();
+            chatSessionUserMapper.clearSessionUser(userId, contactId, clearTime);
+            if (friend) {
+                userContactMapper.updateUserContactStatus(contactId, userId, UserContactStatusEnum.BE_DELETED.getStatus());
+                FileController.evictUser(contactId);
+            }
+            // 只通知删除方自己清理本地联系人和会话；对方仍保留历史聊天记录
+            TransactionUtils.afterCommit(() -> channelContextUtils.sendDeleteContact(userId, contactId, contactType));
         } else {
+            chatSessionUserMapper.deleteSessionUser(userId, contactId);
             // 退出群聊：事务提交后再从内存群推送组移除，避免回滚后收不到群消息
             TransactionUtils.afterCommit(() -> {
                 channelContextUtils.removeFromGroup(userId, contactId);
@@ -487,29 +490,11 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
                 // 并发添加同一对好友时另一个事务已创建会话，忽略
             }
         }
-        // 添加用户和会话的关系（先删后插，避免重复加好友时主键冲突）
-        chatSessionUserMapper.deleteSessionUser(applyUserId, contactId);
-        ChatSessionUser applySessionUser = new ChatSessionUser();
-        applySessionUser.setUserId(applyUserId);
-        applySessionUser.setContactId(contactId);
-        applySessionUser.setSessionId(sessionId);
-        try {
-            chatSessionUserMapper.insert(applySessionUser);
-        } catch (org.springframework.dao.DuplicateKeyException e) {
-            // 并发直接添加同一联系人时另一请求已插入，忽略
-        }
+        // 添加用户和会话的关系（upsert 保留双方已有的 clear_time，避免重新加好友恢复已清空历史）
+        chatSessionUserMapper.upsertSessionUser(applyUserId, contactId, sessionId);
         User applyUser = userMapper.selectById(applyUserId);
         if (UserContactTypeEnum.USER.getType().equals(contactType)) {
-            chatSessionUserMapper.deleteSessionUser(contactId, applyUserId);
-            ChatSessionUser receiveSessionUser = new ChatSessionUser();
-            receiveSessionUser.setUserId(contactId);
-            receiveSessionUser.setContactId(applyUserId);
-            receiveSessionUser.setSessionId(sessionId);
-            try {
-                chatSessionUserMapper.insert(receiveSessionUser);
-            } catch (org.springframework.dao.DuplicateKeyException e) {
-                // 并发直接添加同一联系人时另一请求已插入，忽略
-            }
+            chatSessionUserMapper.upsertSessionUser(contactId, applyUserId, sessionId);
         }
         // 如果是群聊，事务提交后再加入ChannelGroup
         if (UserContactTypeEnum.GROUP.getType().equals(contactType)) {
@@ -548,6 +533,10 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         updateWrapper.set(UserContact::getRemark, userContact.getRemark());
         updateWrapper.set(UserContact::getPermission, userContact.getPermission() == null
                 ? ContactPermissionEnum.ALLOW_MOMENTS.getPermission() : userContact.getPermission());
+        // 重置上一段关系的免打扰/置顶/群昵称，避免重新加好友或重新入群后继承旧设置
+        updateWrapper.set(UserContact::getDisturb, 0);
+        updateWrapper.set(UserContact::getIsTop, 0);
+        updateWrapper.set(UserContact::getGroupNickname, null);
         // 重新添加/重新入群时更新为本次加入时间，用于限制群聊历史可见范围
         updateWrapper.set(UserContact::getCreateTime, userContact.getCreateTime());
         updateWrapper.set(UserContact::getUpdateTime, userContact.getUpdateTime());

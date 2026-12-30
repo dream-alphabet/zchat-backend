@@ -48,6 +48,8 @@ public class ChannelContextUtils {
      * 群id与channelGroup的映射关系
      */
     private static final ConcurrentHashMap<String, ChannelGroup> GROUP_CHANNELS = new ConcurrentHashMap<>();
+    // userId -> 已加入的群，断线时只清理自己所在的群，避免扫描全部活跃群；按 userId 维护，和 USER_CHANNELS 同一把锁
+    private static final ConcurrentHashMap<String, java.util.Set<String>> CHANNEL_GROUPS = new ConcurrentHashMap<>();
     // 同一用户的连接替换/心跳清理串行化，避免旧连接清理删掉新连接心跳或写错下线时间；分段锁避免锁表随历史用户数增长
     private static final int LOCK_STRIPES = 64;
     private final Object[] USER_LOCKS = new Object[LOCK_STRIPES];
@@ -107,6 +109,14 @@ public class ChannelContextUtils {
         }
     }
 
+    public static JSONObject parseRtcLock(String data) {
+        try {
+            return JSONUtil.parseObj(data);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     // 当前连接是否仍是该用户的有效连接（防止异步初始化在断线后继续写状态）
     private boolean isCurrentChannel(String userId, Channel channel) {
         return channel.isActive() && USER_CHANNELS.get(userId) == channel;
@@ -137,6 +147,16 @@ public class ChannelContextUtils {
             }
             if (!isCurrentChannel(userId, channel)) {
                 return;
+            }
+            // 二次确认成员关系：初始化期间退群/群解散可能已触发 removeFromGroup，避免把已失效的群又加回来
+            java.util.Set<String> activeGroupsNow = new java.util.HashSet<>(userContactMapper.getActiveGroupIds(userId));
+            if (!isCurrentChannel(userId, channel)) {
+                return;
+            }
+            for (String groupId : groupIds) {
+                if (!activeGroupsNow.contains(groupId)) {
+                    removeFromGroup(userId, groupId);
+                }
             }
             // 保存心跳；若期间连接已被替换/关闭，后面的复查会清掉心跳
             redisUtils.saveHeartbeat(userId);
@@ -183,17 +203,20 @@ public class ChannelContextUtils {
      * @param groupId 群聊id
      */
     public void addToGroup(String userId, String groupId) {
-        Channel channel = USER_CHANNELS.get(userId);
-        if (channel == null) {
-            return;
+        synchronized (userLock(userId)) {
+            Channel channel = USER_CHANNELS.get(userId);
+            if (channel == null || !channel.isActive()) {
+                return;
+            }
+            // 在同一 key 的原子 compute 内创建组并添加 channel，避免与空组清理并发互删
+            GROUP_CHANNELS.compute(groupId, (k, existing) -> {
+                ChannelGroup channelGroup = existing != null
+                        ? existing : new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
+                channelGroup.add(channel);
+                return channelGroup;
+            });
+            CHANNEL_GROUPS.computeIfAbsent(userId, k -> ConcurrentHashMap.newKeySet()).add(groupId);
         }
-        // 在同一 key 的原子 compute 内创建组并添加 channel，避免与空组清理并发互删
-        GROUP_CHANNELS.compute(groupId, (k, existing) -> {
-            ChannelGroup channelGroup = existing != null
-                    ? existing : new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
-            channelGroup.add(channel);
-            return channelGroup;
-        });
     }
 
     /**
@@ -202,14 +225,20 @@ public class ChannelContextUtils {
      * @param groupId 群聊id
      */
     public void removeFromGroup(String userId, String groupId) {
-        Channel channel = USER_CHANNELS.get(userId);
-        if (channel == null) {
-            return;
+        synchronized (userLock(userId)) {
+            Channel channel = USER_CHANNELS.get(userId);
+            if (channel == null) {
+                return;
+            }
+            GROUP_CHANNELS.computeIfPresent(groupId, (k, channelGroup) -> {
+                channelGroup.remove(channel);
+                return channelGroup.isEmpty() ? null : channelGroup;
+            });
+            java.util.Set<String> groups = CHANNEL_GROUPS.get(userId);
+            if (groups != null) {
+                groups.remove(groupId);
+            }
         }
-        GROUP_CHANNELS.computeIfPresent(groupId, (k, channelGroup) -> {
-            channelGroup.remove(channel);
-            return channelGroup.isEmpty() ? null : channelGroup;
-        });
     }
 
     /**
@@ -248,6 +277,8 @@ public class ChannelContextUtils {
             return;
         }
         boolean offline;
+        String rtcLockSnapshot = null;
+        java.util.Set<String> groupIds = null;
         synchronized (userLock(userId)) {
             // 将用户id与channel的映射关系从map中移除（仅当仍是当前连接时才移除，避免误删新连接）
             boolean removed = USER_CHANNELS.remove(userId, channel);
@@ -260,6 +291,26 @@ public class ChannelContextUtils {
                 // 心跳删除留在锁内，避免与重连连接的保存/清理交错留下脏心跳
                 log.info("删除心跳: {}", userId);
                 redisUtils.removeHeartbeat(userId);
+                // 在锁内快照旧通话锁：新连接无法插入 USER_CHANNELS，之后再按此快照比较删除
+                rtcLockSnapshot = redisUtils.getRtcLock(userId);
+            }
+            // 只有 offline 才删 CHANNEL_GROUPS 条目，避免旧连接清理把新连接刚加入的群记录删掉；
+            // 非 offline 时旧连接已被新连接替换，CHANNEL_GROUPS 属于新连接，不动它
+            if (offline) {
+                groupIds = CHANNEL_GROUPS.remove(userId);
+            } else {
+                // 旧连接被新连接替换时，它可能还留在群里；只从群推送组里摘掉这个旧 channel
+                java.util.Set<String> groups = CHANNEL_GROUPS.get(userId);
+                groupIds = groups == null ? null : new java.util.HashSet<>(groups);
+            }
+            // 同一把 userLock 内移除 channel，与 addToGroup 串行，避免旧连接的清理和加群交错
+            if (groupIds != null) {
+                for (String groupId : groupIds) {
+                    GROUP_CHANNELS.computeIfPresent(groupId, (k, group) -> {
+                        group.remove(channel);
+                        return group.isEmpty() ? null : group;
+                    });
+                }
             }
         }
         // 数据库更新放在锁外，避免慢查询阻塞同段其他用户
@@ -269,23 +320,33 @@ public class ChannelContextUtils {
             update.setLastOffTime(System.currentTimeMillis());
             userMapper.updateById(update);
         }
-        // 从群推送组移除当前连接，并原子删除已空的群组映射
-        for (String groupId : GROUP_CHANNELS.keySet()) {
-            GROUP_CHANNELS.computeIfPresent(groupId, (k, group) -> {
-                group.remove(channel);
-                return group.isEmpty() ? null : group;
-            });
-        }
         if (!offline) {
             return;
         }
-        // 检查用户是否正在音视频通话
-        String data = redisUtils.rtcUnlock(userId);
-        if (!StringTools.isEmpty(data)) {
-            JSONObject rtcData = JSONUtil.parseObj(data);
-            String sessionId = rtcData.getStr("sessionId");
-            String contactId = rtcData.getStr("contactId");
-            redisUtils.rtcUnlock(contactId);
+        // 按旧连接快照比较删除通话锁：既不会误删重连后的新通话锁，也不会因重连跳过而遗留旧锁
+        if (StringTools.isEmpty(rtcLockSnapshot)) {
+            return;
+        }
+        JSONObject rtcData = parseRtcLock(rtcLockSnapshot);
+        if (rtcData == null) {
+            return;
+        }
+        String sessionId = rtcData.getStr("sessionId");
+        String contactId = rtcData.getStr("contactId");
+        Long callMessageId = rtcData.getLong("callMessageId");
+        if (!StringTools.isEmpty(sessionId) && !StringTools.isEmpty(contactId)) {
+            String contactLockData = redisUtils.getRtcLock(contactId);
+            JSONObject contactLock = parseRtcLock(contactLockData);
+            // 同一对好友的 sessionId/contactId 固定，还要比对本次通话消息 id，避免误删对方的新通话锁
+            if (contactLock != null
+                    && sessionId.equals(contactLock.getStr("sessionId"))
+                    && userId.equals(contactLock.getStr("contactId"))
+                    && (callMessageId == null || callMessageId.equals(contactLock.getLong("callMessageId")))) {
+                redisUtils.rtcUnlockIfEquals(contactId, contactLockData);
+            }
+        }
+        boolean selfUnlocked = redisUtils.rtcUnlockIfEquals(userId, rtcLockSnapshot);
+        if (selfUnlocked && !StringTools.isEmpty(sessionId)) {
             String rtcStartTime = redisUtils.removeRtcStartTime(sessionId);
             // 统计结束时间和通话状态
             if (!StringTools.isEmpty(rtcStartTime)) {
@@ -394,6 +455,16 @@ public class ChannelContextUtils {
         // 删除对应ChannelGroup
         ChannelGroup group = GROUP_CHANNELS.remove(groupId);
         if (group != null) {
+            for (Channel channel : group) {
+                String userId = getUserId(channel);
+                if (userId == null) {
+                    continue;
+                }
+                java.util.Set<String> groups = CHANNEL_GROUPS.get(userId);
+                if (groups != null) {
+                    groups.remove(groupId);
+                }
+            }
             group.clear();
         }
     }

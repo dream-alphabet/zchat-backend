@@ -21,6 +21,7 @@
                  left join user u on uc.contact_type = 0 and u.user_id = uc.contact_id
                  left join group_info g on uc.contact_type = 1 and g.group_id = uc.contact_id
         WHERE csu.user_id = #{userId}
+          AND (csu.clear_time = 0 OR csu.clear_time &lt;= IFNULL(cs.last_receive_time, 0))
         ORDER BY uc.is_top desc, cs.last_receive_time desc;
     </select>
     <select id="getSession" resultType="code.dream.zchat.entity.res.chat.ChatSessionRes">

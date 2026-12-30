@@ -67,9 +67,9 @@ class ChatFileServiceTest {
         Files.write(dir.resolve("9.txt"), "hello".getBytes());
         ChatFile existing = new ChatFile();
         existing.setId(9);
-        when(chatFileMapper.getByHashAndSize(anyString(), anyLong())).thenReturn(existing);
+        when(chatFileMapper.getByHashAndSizeForUpdate(anyString(), anyLong())).thenReturn(existing);
 
-        ChatFile res = service.saveDedup(file(), FileTypeEnum.FILE, "messages");
+        ChatFile res = service.savePrepared(service.prepare(file(), FileTypeEnum.FILE, "messages"));
 
         assertThat(res.getId()).isEqualTo(9);
         verify(chatFileMapper, never()).insert(any(ChatFile.class));
@@ -87,10 +87,10 @@ class ChatFileServiceTest {
         Files.write(dir.resolve("9.jpg"), "hello".getBytes());
         ChatFile existing = new ChatFile();
         existing.setId(9);
-        when(chatFileMapper.getByHashAndSize(anyString(), anyLong())).thenReturn(existing);
+        when(chatFileMapper.getByHashAndSizeForUpdate(anyString(), anyLong())).thenReturn(existing);
         MockMultipartFile jpeg = new MockMultipartFile("file", "b.jpeg", "image/jpeg", "hello".getBytes());
 
-        ChatFile res = service.saveDedup(jpeg, FileTypeEnum.IMAGE, "messages");
+        ChatFile res = service.savePrepared(service.prepare(jpeg, FileTypeEnum.IMAGE, "messages"));
 
         assertThat(res.getId()).isEqualTo(9);
         assertThat(Files.exists(dir.resolve("9.jpg"))).isTrue();
@@ -107,10 +107,10 @@ class ChatFileServiceTest {
         Files.write(dir.resolve("9.jpg"), "hello".getBytes());
         ChatFile existing = new ChatFile();
         existing.setId(9);
-        when(chatFileMapper.getByHashAndSize(anyString(), anyLong())).thenReturn(existing);
+        when(chatFileMapper.getByHashAndSizeForUpdate(anyString(), anyLong())).thenReturn(existing);
         MockMultipartFile jpeg = new MockMultipartFile("file", "b.jpeg", "image/jpeg", "hello".getBytes());
 
-        service.saveDedup(jpeg, FileTypeEnum.IMAGE, "messages");
+        service.savePrepared(service.prepare(jpeg, FileTypeEnum.IMAGE, "messages"));
         Path alias = dir.resolve("9.jpeg");
         assertThat(Files.exists(alias)).isTrue();
 
@@ -124,15 +124,15 @@ class ChatFileServiceTest {
     @Test
     void rollbackDeletesSavedFile() throws Exception {
         TransactionSynchronizationManager.initSynchronization();
-        when(chatFileMapper.getByHashAndSize(anyString(), anyLong())).thenReturn(null);
+        when(chatFileMapper.getByHashAndSizeForUpdate(anyString(), anyLong())).thenReturn(null);
         when(chatFileMapper.insert(any(ChatFile.class))).thenAnswer(inv -> {
             ((ChatFile) inv.getArgument(0)).setId(1);
             return 1;
         });
 
-        service.saveDedup(file(), FileTypeEnum.FILE, "messages");
+        service.savePrepared(service.prepare(file(), FileTypeEnum.FILE, "messages"));
         // 写临时文件时计算的 MD5 正确传给去重查询
-        verify(chatFileMapper).getByHashAndSize("5d41402abc4b2a76b9719d911017c592", 5L);
+        verify(chatFileMapper).getByHashAndSizeForUpdate("5d41402abc4b2a76b9719d911017c592", 5L);
         Path saved = tempDir.resolve("messages").resolve("1.txt");
         assertThat(Files.exists(saved)).isTrue();
 
@@ -145,13 +145,13 @@ class ChatFileServiceTest {
     // 并发撞唯一键时复用已存在记录，并清掉临时文件
     @Test
     void duplicateKeyRaceCleansTempFile() throws Exception {
-        when(chatFileMapper.getByHashAndSize(anyString(), anyLong())).thenReturn(null);
-        when(chatFileMapper.insert(any(ChatFile.class))).thenThrow(new DuplicateKeyException("dup"));
         ChatFile locked = new ChatFile();
         locked.setId(7);
-        when(chatFileMapper.getByHashAndSizeForUpdate(anyString(), anyLong())).thenReturn(locked);
+        // 第一次查询不存在 -> 插入撞唯一键 -> 锁定读拿到并发插入的记录
+        when(chatFileMapper.getByHashAndSizeForUpdate(anyString(), anyLong())).thenReturn(null, locked);
+        when(chatFileMapper.insert(any(ChatFile.class))).thenThrow(new DuplicateKeyException("dup"));
 
-        ChatFile res = service.saveDedup(file(), FileTypeEnum.FILE, "messages");
+        ChatFile res = service.savePrepared(service.prepare(file(), FileTypeEnum.FILE, "messages"));
 
         assertThat(res.getId()).isEqualTo(7);
         try (var files = Files.list(tempDir.resolve("messages"))) {
@@ -163,11 +163,10 @@ class ChatFileServiceTest {
     // 并发撞唯一键但查不到记录时报错，不留下临时文件
     @Test
     void duplicateKeyWithoutRecordFails() throws Exception {
-        when(chatFileMapper.getByHashAndSize(anyString(), anyLong())).thenReturn(null);
-        when(chatFileMapper.insert(any(ChatFile.class))).thenThrow(new DuplicateKeyException("dup"));
         when(chatFileMapper.getByHashAndSizeForUpdate(anyString(), anyLong())).thenReturn(null);
+        when(chatFileMapper.insert(any(ChatFile.class))).thenThrow(new DuplicateKeyException("dup"));
 
-        assertThatThrownBy(() -> service.saveDedup(file(), FileTypeEnum.FILE, "messages"))
+        assertThatThrownBy(() -> service.savePrepared(service.prepare(file(), FileTypeEnum.FILE, "messages")))
                 .isInstanceOf(AppException.class);
         try (var files = Files.list(tempDir.resolve("messages"))) {
             assertThat(files.count()).isZero();

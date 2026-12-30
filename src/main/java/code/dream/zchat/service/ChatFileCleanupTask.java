@@ -9,7 +9,11 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static code.dream.zchat.constants.Constants.MESSAGE_FOLDER;
@@ -25,16 +29,27 @@ public class ChatFileCleanupTask {
     private static final int BATCH_SIZE = 500;
     // 单次最多处理 100 批，避免极端情况下长时间占用数据库
     private static final int MAX_BATCHES = 100;
+    // 文件名匹配模式：{id}.{ext} 或 {id}_cover.jpg
+    private static final Pattern FILE_NAME_PATTERN = Pattern.compile("^(\\d+)(?:_cover)?\\.[A-Za-z0-9]+$");
 
     private final ChatFileMapper chatFileMapper;
     private final AppConfigProperties appConfigProperties;
 
     @Scheduled(cron = "0 30 3 * * *")
     public void cleanupOrphans() {
+        Map<Integer, List<File>> messages = null;
+        Map<Integer, List<File>> moments = null;
+        boolean indexesBuilt = false;
         for (int batch = 0; batch < MAX_BATCHES; batch++) {
             List<Integer> ids = chatFileMapper.selectOrphanIds(BATCH_SIZE);
             if (ids == null || ids.isEmpty()) {
                 return;
+            }
+            if (!indexesBuilt) {
+                // 有孤儿时才列目录建索引，整个清理过程只列一次，批次间复用同一份 id -> 文件索引
+                messages = indexDir(new File(appConfigProperties.getFileFolder(), MESSAGE_FOLDER));
+                moments = indexDir(new File(appConfigProperties.getFileFolder(), MOMENTS_FOLDER));
+                indexesBuilt = true;
             }
             boolean progressed = false;
             for (Integer id : ids) {
@@ -45,7 +60,8 @@ public class ChatFileCleanupTask {
                     continue;
                 }
                 progressed = true;
-                deleteDiskFiles(id);
+                deleteIndexed(messages, id);
+                deleteIndexed(moments, id);
                 FileController.evictFile(MESSAGE_FOLDER, id);
                 FileController.evictFile(MOMENTS_FOLDER, id);
             }
@@ -58,21 +74,39 @@ public class ChatFileCleanupTask {
         }
     }
 
-    private void deleteDiskFiles(Integer id) {
-        Pattern pattern = Pattern.compile("^" + id + "(?:_cover)?\\.[A-Za-z0-9]+$");
-        deleteMatching(new File(appConfigProperties.getFileFolder(), MESSAGE_FOLDER), pattern);
-        deleteMatching(new File(appConfigProperties.getFileFolder(), MOMENTS_FOLDER), pattern);
-    }
-
-    private void deleteMatching(File dir, Pattern pattern) {
+    // 把目录下的文件名按文件 id 建索引（{id}.ext 与 {id}_cover.jpg 归到同一个 id）
+    private Map<Integer, List<File>> indexDir(File dir) {
+        Map<Integer, List<File>> index = new HashMap<>();
         File[] files = dir.listFiles();
         if (files == null) {
+            return index;
+        }
+        for (File file : files) {
+            if (!file.isFile()) {
+                continue;
+            }
+            Matcher matcher = FILE_NAME_PATTERN.matcher(file.getName());
+            if (!matcher.matches()) {
+                continue;
+            }
+            Integer id;
+            try {
+                id = Integer.parseInt(matcher.group(1));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            index.computeIfAbsent(id, k -> new ArrayList<>()).add(file);
+        }
+        return index;
+    }
+
+    private void deleteIndexed(Map<Integer, List<File>> index, Integer id) {
+        List<File> files = index.remove(id);
+        if (files == null) {
+            log.debug("孤儿文件已不在磁盘上, id: {}", id);
             return;
         }
         for (File file : files) {
-            if (!file.isFile() || !pattern.matcher(file.getName()).matches()) {
-                continue;
-            }
             if (!file.delete()) {
                 log.warn("孤儿文件删除失败, path: {}", file.getAbsolutePath());
             }

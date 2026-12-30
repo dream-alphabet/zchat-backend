@@ -15,6 +15,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -34,7 +36,9 @@ class FileControllerTest {
     FileController controller;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
+        // 清空 FileController 的静态缓存，避免用例之间互相污染
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(FileController.class, "clearAccessCache");
         controller = new FileController(redisUtils, chatMessageMapper,
                 momentsPostMapper, userContactMapper, appConfigProperties);
     }
@@ -52,6 +56,34 @@ class FileControllerTest {
         // 路径穿越/未知目录拒绝
         assertThat(controller.canAccess("messages", "../avatar/U1.jpg", "U1")).isFalse();
         assertThat(controller.canAccess("secret", "1.txt", "U1")).isFalse();
+    }
+
+    // 权限变更后 evictUser 要同时清掉 accessCache 与两个倒排索引里的引用
+    @Test
+    void evictUserClearsCacheAndIndexes() {
+        when(chatMessageMapper.countDirectFileAccess(10, "U1")).thenReturn(1);
+        controller.canAccessCached("messages", "10.jpg", "U1");
+        controller.canAccessCached("messages", "11.jpg", "U1");
+
+        FileController.evictUser("U1");
+
+        // 清完后重新判权会再次走 canAccess（SQL 再查一次）
+        when(chatMessageMapper.countDirectFileAccess(10, "U1")).thenReturn(0);
+        assertThat(controller.canAccessCached("messages", "10.jpg", "U1")).isFalse();
+        verify(chatMessageMapper, atLeastOnce()).countDirectFileAccess(10, "U1");
+    }
+
+    // 消息撤回后 evictFile 要同时清掉 accessCache 与两个倒排索引里的引用
+    @Test
+    void evictFileClearsCacheAndIndexes() {
+        when(chatMessageMapper.countDirectFileAccess(12, "U1")).thenReturn(1);
+        controller.canAccessCached("messages", "12.jpg", "U1");
+
+        FileController.evictFile("messages", 12);
+
+        when(chatMessageMapper.countDirectFileAccess(12, "U1")).thenReturn(0);
+        assertThat(controller.canAccessCached("messages", "12.jpg", "U1")).isFalse();
+        verify(chatMessageMapper, atLeastOnce()).countDirectFileAccess(12, "U1");
     }
 
     // 直接文件消息不可访问时，再查已校验聊天记录快照里的文件

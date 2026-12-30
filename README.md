@@ -102,7 +102,7 @@ docker compose up -d mysql
 sh ensure-mysql-app-user.sh
 ```
 
-如果是从旧版本升级，同时执行群状态默认值迁移脚本 `migrate_group_status_default.sql`。
+如果是从旧版本升级，按需执行 `部署/` 下的迁移脚本：`migrate_group_status_default.sql`、`migrate_chat_record_file.sql`、`migrate_chat_session_clear_time.sql`、`migrate_group_name_reuse.sql`。
 
 ## 测试
 

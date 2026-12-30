@@ -135,7 +135,25 @@ class ChatMessageServiceImplTest {
 
         service.recall(1L);
 
-        verify(chatSessionMapper).update(any());
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<code.dream.zchat.entity.po.ChatSession>> captor =
+                org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(chatSessionMapper).update(captor.capture());
+        // 条件更新：只有会话当前最新消息时间不晚于被撤回消息时才覆盖摘要，避免和并发发送竞态
+        assertThat(captor.getValue().getSqlSegment()).contains("last_receive_time <=");
+    }
+
+    // 撤回聊天记录快照时删除快照文件关系，避免孤儿文件永久无法清理
+    @Test
+    void recallChatRecordDeletesRecordFileLinks() {
+        code.dream.zchat.entity.res.chat.ChatMessageRes record = recallableMessage();
+        record.setMessageType(MessageTypeEnum.CHAT_RECORD.getType());
+        when(chatMessageMapper.selectChatMessageById(1L, "U1")).thenReturn(record);
+        when(chatMessageMapper.selectRecordFileIds(1L)).thenReturn(java.util.List.of(7));
+
+        service.recall(1L);
+
+        verify(chatMessageMapper).deleteRecordFileByMessageId(1L);
+        verify(channelContextUtils).recallMessage(any());
     }
 
     // 通话记录不能转发（接收方会误触发通话页）
@@ -230,6 +248,31 @@ class ChatMessageServiceImplTest {
 
         ShareMsgReq req = req("U2", 0);
         assertThatThrownBy(() -> service.share(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息不存在");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 已清空/删除会话时，清空时间之前的消息不能通过转发接口读取
+    @Test
+    void shareClearedMessageRejected() {
+        ChatMessage old = sentMessage();
+        old.setContactId("U2");
+        old.setContactType(0);
+        old.setSendTime(500L);
+        when(chatMessageMapper.selectById(1L)).thenReturn(old);
+        UserContact target = new UserContact();
+        target.setUserId("U1");
+        target.setContactId("U2");
+        target.setContactType(0);
+        target.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(target);
+        ChatSessionUser cleared = new ChatSessionUser();
+        cleared.setSessionId("s0");
+        cleared.setClearTime(1000L);
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(cleared);
+
+        assertThatThrownBy(() -> service.share(req("U2", 0)))
                 .isInstanceOf(AppException.class)
                 .hasMessage("消息不存在");
         verify(chatMessageMapper, never()).insert(any(ChatMessage.class));

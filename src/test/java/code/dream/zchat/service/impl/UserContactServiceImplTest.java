@@ -41,8 +41,6 @@ class UserContactServiceImplTest {
     @Mock
     ChatSessionUserMapper chatSessionUserMapper;
     @Mock
-    ChatMessageMapper chatMessageMapper;
-    @Mock
     ChannelContextUtils channelContextUtils;
     @Mock
     IChatSessionService chatSessionService;
@@ -56,8 +54,12 @@ class UserContactServiceImplTest {
                 new org.apache.ibatis.builder.MapperBuilderAssistant(
                         new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
                 UserContactApply.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(
+                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
+                UserContact.class);
         service = new UserContactServiceImpl(userMapper, groupMapper, userContactMapper, userContactApplyMapper,
-                chatSessionMapper, chatSessionUserMapper, chatMessageMapper, channelContextUtils, chatSessionService);
+                chatSessionMapper, chatSessionUserMapper, channelContextUtils, chatSessionService);
     }
 
     @AfterEach
@@ -88,9 +90,9 @@ class UserContactServiceImplTest {
         verifyNoInteractions(chatSessionUserMapper, channelContextUtils);
     }
 
-    // 删除好友同时清理私聊会话、消息和快照关系，避免重新添加后恢复旧历史
+    // 删除好友只清空删除方视角，保留对方历史消息和文件
     @Test
-    void deleteFriendClearsPrivateSessionAndMessages() {
+    void deleteFriendClearsOwnViewOnly() {
         loginAs("U1");
         UserContact contact = new UserContact();
         contact.setUserId("U1");
@@ -101,15 +103,36 @@ class UserContactServiceImplTest {
 
         service.delContact("U2", 0);
 
-        String sessionId = code.dream.zchat.utils.StringTools.getChatSessionId(new String[]{"U1", "U2"});
-        verify(chatMessageMapper).deleteRecordFileBySessionId(sessionId);
-        verify(chatMessageMapper).deleteBySessionId(sessionId);
-        verify(chatSessionMapper).deleteById(sessionId);
-        verify(chatSessionUserMapper).deleteSessionUser("U1", "U2");
-        verify(chatSessionUserMapper).deleteSessionUser("U2", "U1");
+        verify(chatSessionUserMapper).clearSessionUser(eq("U1"), eq("U2"), anyLong());
+        verify(chatSessionUserMapper, never()).deleteSessionUser(anyString(), anyString());
+        verify(chatSessionMapper, never()).deleteById(anyString());
+        verify(userContactMapper).updateUserContactStatus("U2", "U1",
+                code.dream.zchat.entity.enums.UserContactStatusEnum.BE_DELETED.getStatus());
+        verify(channelContextUtils).sendDeleteContact("U1", "U2", 0);
+        verify(channelContextUtils, never()).sendDeleteContact("U2", "U1", 0);
     }
 
     // 并发下第二轮条件更新影响 0 行，应报“申请已被处理”，不会重复加好友
+    // 被对方删除(BE_DELETED)的用户可以移除自己的只读历史会话，但不再反向覆盖对方状态
+    @Test
+    void beDeletedUserCanHideHistoryOnly() {
+        loginAs("U1");
+        UserContact contact = new UserContact();
+        contact.setUserId("U1");
+        contact.setContactId("U2");
+        contact.setContactType(0);
+        contact.setStatus(code.dream.zchat.entity.enums.UserContactStatusEnum.BE_DELETED.getStatus());
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(contact);
+
+        service.delContact("U2", 0);
+
+        verify(chatSessionUserMapper).clearSessionUser(eq("U1"), eq("U2"), anyLong());
+        verify(userContactMapper).updateUserContactStatus("U1", "U2",
+                code.dream.zchat.entity.enums.UserContactStatusEnum.DELETE.getStatus());
+        verify(userContactMapper, never()).updateUserContactStatus(eq("U2"), eq("U1"), org.mockito.ArgumentMatchers.anyInt());
+        verify(channelContextUtils).sendDeleteContact("U1", "U2", 0);
+    }
+
     @Test
     void handleApplyConcurrentSecondUpdateRejected() {
         loginAs("U2");
@@ -214,6 +237,29 @@ class UserContactServiceImplTest {
         ContactInfoRes res = service.getContactInfo("a@b.com");
 
         assertThat(res.getContactId()).isEqualTo("U2");
+    }
+
+    // 对方允许直接添加时，申请里填写的备注和朋友圈权限也要落到新关系上
+    @Test
+    void directAddKeepsApplyRemarkAndPermission() {
+        loginAs("U1");
+        User target = new User();
+        target.setUserId("U2");
+        target.setJoinType(0);
+        when(userMapper.selectById("U2")).thenReturn(target);
+        when(userContactMapper.update(any(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class)))
+                .thenReturn(0);
+        SendApplyReq req = new SendApplyReq();
+        req.setContactId("U2");
+        req.setApplyRemark("同事");
+        req.setApplyPermission(1);
+
+        service.sendApply(req);
+
+        org.mockito.ArgumentCaptor<UserContact> captor = org.mockito.ArgumentCaptor.forClass(UserContact.class);
+        verify(userContactMapper, times(2)).insert(captor.capture());
+        assertThat(captor.getAllValues().get(0).getRemark()).isEqualTo("同事");
+        assertThat(captor.getAllValues().get(0).getPermission()).isEqualTo(1);
     }
 
     // 发送好友申请：推送必须注册到事务提交后，提交前不能推给接收方

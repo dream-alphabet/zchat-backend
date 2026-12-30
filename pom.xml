@@ -97,12 +97,6 @@
             <version>1.6.2</version>
         </dependency>
 
-        <dependency>
-            <groupId>org.openjdk.nashorn</groupId>
-            <artifactId>nashorn-core</artifactId>
-            <version>15.4</version>
-        </dependency>
-
         <!-- ffmpeg（只引当前需要的平台，避免 javacv-platform 全平台打包使 jar 膨胀） -->
         <dependency>
             <groupId>org.bytedeco</groupId>

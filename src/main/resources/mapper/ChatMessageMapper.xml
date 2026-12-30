@@ -40,6 +40,7 @@
             OR (cm.contact_type = 1 AND uc.contact_id IS NOT NULL AND cm.send_time &gt;= uc.create_time)
         )
         AND cm.send_time &gt; #{lastOffTime}
+        AND (csu.clear_time = 0 OR cm.send_time &gt;= csu.clear_time)
         AND cm.status = 1
         AND (cm.send_user_id IS NULL OR cm.send_user_id != #{userId})
         GROUP BY cm.session_id
