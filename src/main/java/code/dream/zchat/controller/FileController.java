@@ -68,7 +68,7 @@ public class FileController {
     }
 
     // 消息撤回后清理该文件的所有用户鉴权缓存（含视频封面别名）
-    public static void evictFile(String folder, int fileId) {
+    public static void evictFile(int fileId) {
         java.util.Set<String> keys = FILE_KEYS.remove(fileId);
         if (keys == null) {
             return;
@@ -156,7 +156,7 @@ public class FileController {
         }
         boolean allowed = canAccess(folder, name, userId);
         if (allowed) {
-            // 先清理过期项，仍超限再整体清空，避免周期性全量缓存失效
+            // 先清理过期项，仍超限时淘汰最早到期的 1000 条，避免全清导致所有请求同时回源数据库
             if (accessCache.size() > 5000) {
                 java.util.List<String> evicted = new java.util.ArrayList<>();
                 accessCache.entrySet().removeIf(e -> {
@@ -167,8 +167,18 @@ public class FileController {
                     return false;
                 });
                 if (accessCache.size() > 5000) {
-                    clearAccessCache();
-                } else if (!evicted.isEmpty()) {
+                    java.util.List<java.util.Map.Entry<String, Long>> entries =
+                            new java.util.ArrayList<>(accessCache.entrySet());
+                    entries.sort(java.util.Comparator.comparingLong(java.util.Map.Entry::getValue));
+                    int removeCount = Math.min(1000, entries.size() - 4000);
+                    for (int i = 0; i < removeCount; i++) {
+                        java.util.Map.Entry<String, Long> entry = entries.get(i);
+                        if (accessCache.remove(entry.getKey(), entry.getValue())) {
+                            evicted.add(entry.getKey());
+                        }
+                    }
+                }
+                if (!evicted.isEmpty()) {
                     // 只移除被真正删掉的 key，避免全量 retainAll 扫描整个倒排索引
                     removeFromIndexes(evicted);
                 }

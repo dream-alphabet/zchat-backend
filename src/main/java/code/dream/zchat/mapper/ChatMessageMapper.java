@@ -28,6 +28,13 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     ChatMessageRes selectChatMessageById(@Param("messageId") Long messageId, @Param("currUserId") String currUserId);
 
     /**
+     * 按发送者与客户端幂等ID查已落库消息，用于发送重试去重
+     */
+    @org.apache.ibatis.annotations.Select("select * from chat_message where send_user_id = #{sendUserId} "
+            + "and client_msg_id = #{clientMsgId} limit 1")
+    ChatMessage selectByClientMsgId(@Param("sendUserId") String sendUserId, @Param("clientMsgId") String clientMsgId);
+
+    /**
      * 搜索聊天记录（文本消息和普通文件消息，排除已撤回消息）
      */
     IPage<ChatMessageRes> searchMsgList(IPage<ChatMessageRes> page, @Param("sessionId") String sessionId,
@@ -62,9 +69,10 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     int countDirectFileAccess(@Param("fileId") Integer fileId, @Param("userId") String userId);
 
     /**
-     * 批量查询当前用户可直接访问的文件 id 集合（校验聊天记录快照，避免逐个文件查库）
+     * 批量查询当前用户可直接访问或通过已校验聊天记录快照访问的文件 id 集合（一条 UNION 查询）
      */
-    @org.apache.ibatis.annotations.Select("<script>select distinct cm.file_id from chat_message cm "
+    @org.apache.ibatis.annotations.Select("<script>select distinct file_id from ("
+            + "select cm.file_id as file_id from chat_message cm "
             + "join chat_session_user csu on csu.session_id = cm.session_id and csu.user_id = #{userId} "
             + "left join user_contact uc on cm.contact_type = 1 "
             + "and uc.user_id = #{userId} and uc.contact_type = 1 and uc.contact_id = cm.contact_id and uc.status = 1 "
@@ -72,10 +80,22 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
             + "<foreach collection='fileIds' item='fid' open='(' separator=',' close=')'>#{fid}</foreach> "
             + "and cm.status = 1 "
             + "and (csu.clear_time = 0 or cm.send_time >= csu.clear_time) "
+            + "and (cm.contact_type = 0 or (uc.contact_id is not null and cm.send_time >= uc.create_time)) "
+            + "union "
+            + "select crf.file_id as file_id from chat_record_file crf "
+            + "join chat_message cm on cm.message_id = crf.message_id "
+            + "join chat_session_user csu on csu.session_id = cm.session_id and csu.user_id = #{userId} "
+            + "left join user_contact uc on cm.contact_type = 1 "
+            + "and uc.user_id = #{userId} and uc.contact_type = 1 and uc.contact_id = cm.contact_id and uc.status = 1 "
+            + "where crf.file_id in "
+            + "<foreach collection='fileIds' item='fid' open='(' separator=',' close=')'>#{fid}</foreach> "
+            + "and cm.message_type = 8 and cm.status = 1 "
+            + "and json_extract(cm.data, '$.fileAccessVerified') = 1 "
+            + "and (csu.clear_time = 0 or cm.send_time >= csu.clear_time) "
             + "and (cm.contact_type = 0 or (uc.contact_id is not null and cm.send_time >= uc.create_time))"
-            + "</script>")
-    List<Integer> selectDirectAccessibleFileIds(@Param("fileIds") Collection<Integer> fileIds,
-                                                @Param("userId") String userId);
+            + ") t</script>")
+    List<Integer> selectAccessibleFileIds(@Param("fileIds") Collection<Integer> fileIds,
+                                          @Param("userId") String userId);
 
     /**
      * 当前用户是否能通过已校验的聊天记录快照访问文件；关系表只写入服务端校验过的快照文件

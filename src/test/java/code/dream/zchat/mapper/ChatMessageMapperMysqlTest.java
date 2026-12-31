@@ -67,13 +67,14 @@ class ChatMessageMapperMysqlTest {
                 assertThat(mapper.countDirectFileAccess(7006, "T_U1")).isZero();
                 assertThat(mapper.countDirectFileAccess(7007, "T_U1")).isEqualTo(1);
                 // 批量校验与单个校验结果一致
-                assertThat(mapper.selectDirectAccessibleFileIds(List.of(7001, 7003, 7004, 7005, 7006, 7007), "T_U1"))
-                        .containsExactlyInAnyOrder(7001, 7004, 7007);
                 // 只有服务端打过校验标记的快照才参与文件鉴权；清空时间之前的快照也不可访问
                 assertThat(mapper.countSnapshotFileAccess(7001, "T_U1")).isEqualTo(1);
                 assertThat(mapper.countSnapshotFileAccess(7002, "T_U1")).isZero();
                 assertThat(mapper.countSnapshotFileAccess(7006, "T_U1")).isZero();
                 assertThat(mapper.countSnapshotFileAccess(7008, "T_U1")).isEqualTo(1);
+                // 合并查询与单个校验一致（直连文件 + 已校验快照文件）
+                assertThat(mapper.selectAccessibleFileIds(List.of(7001, 7002, 7006, 7007, 7008), "T_U1"))
+                        .containsExactlyInAnyOrder(7001, 7007, 7008);
 
                 List<UnreadCountDO> unread = mapper.getUnreadCount("T_U1", 0L);
                 Map<String, Integer> countBySession = unread.stream()

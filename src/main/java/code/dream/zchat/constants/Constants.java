@@ -49,6 +49,10 @@ public class Constants {
     public static final String MOMENTS_BACKGROUND_FOLDER = "moments_background";
     // 消息撤回时间限制(5分钟)
     public static final long RECALL_MESSAGE_LIMIT = 5 * 60 * 1000L;
+    // 每个用户每分钟上传总流量上限（聊天文件与朋友圈共用同一 Redis 计数）
+    public static final long UPLOAD_QUOTA_BYTES_PER_MINUTE = 300L * 1024 * 1024;
+    public static final String UPLOAD_QUOTA_KEY_PREFIX = "quota:upload:minute:";
+    public static final long UPLOAD_QUOTA_WINDOW_SECONDS = 60;
     // 请求开始时间key
     public static final String REQUEST_START_TIME_KEY = "request_start_time";
     // 请求错误码key

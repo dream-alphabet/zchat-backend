@@ -17,6 +17,7 @@ import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IChatMessageService;
+import code.dream.zchat.service.ai.IAiRobotService;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
@@ -28,12 +29,14 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.ArrayUtils;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Objects;
 
 import static code.dream.zchat.constants.Constants.RECALL_MESSAGE_LIMIT;
+import static code.dream.zchat.constants.Constants.ROBOT_USER_ID;
 
 /**
  * <p>
@@ -53,6 +56,7 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
     private final ChannelContextUtils channelContextUtils;
     private final ChatMessageMetricsCollector chatMessageMetricsCollector;
     private final GroupMapper groupMapper;
+    private final ObjectProvider<IAiRobotService> aiRobotServiceProvider;
 
     @Override
     public PageRes<ChatMessageRes> getMsgList(GetMsgListReq getMsgListReq) {
@@ -189,16 +193,18 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         updateWrapper.set(ChatMessage::getFileSize, null);
         updateWrapper.eq(ChatMessage::getMessageId, messageId);
         update(updateWrapper);
-        // 清理文件鉴权缓存，避免撤回后 10 秒缓存期内仍可访问
+        // 事务提交后再清理文件鉴权缓存，避免回滚时白丢缓存、或提交前窗口内重建出旧判权
+        java.util.List<Integer> evictedFileIds = new java.util.ArrayList<>();
         if (message.getFileId() != null) {
-            FileController.evictFile("messages", message.getFileId());
+            evictedFileIds.add(message.getFileId());
         }
         if (MessageTypeEnum.CHAT_RECORD.getType().equals(message.getMessageType())) {
-            for (Integer fileId : chatMessageMapper.selectRecordFileIds(messageId)) {
-                FileController.evictFile("messages", fileId);
-            }
+            evictedFileIds.addAll(chatMessageMapper.selectRecordFileIds(messageId));
             // 撤回快照消息后删除文件关系，后续孤儿清理才能回收对应文件
             chatMessageMapper.deleteRecordFileByMessageId(messageId);
+        }
+        if (!evictedFileIds.isEmpty()) {
+            TransactionUtils.afterCommit(() -> evictedFileIds.forEach(FileController::evictFile));
         }
         // 推送给接收方的撤回通知不能携带撤回前的原文/文件元数据
         message.setMessageContent("");
@@ -263,6 +269,14 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
                 || !contactTypeEnum.getType().equals(targetContact.getContactType())) {
             throw new AppException("您与对方不是好友关系");
         }
+        // 单聊还要确认接收方一侧仍是好友，和发送/信令保持同一规则，避免单删后仍能转发
+        if (contactTypeEnum == UserContactTypeEnum.USER) {
+            UserContact reverseContact = userContactMapper.findByUserIdAndContactId(contactId, currUserId);
+            if (reverseContact == null
+                    || !UserContactStatusEnum.FRIEND.getStatus().equals(reverseContact.getStatus())) {
+                throw new AppException("您与对方不是好友关系");
+            }
+        }
         Group targetGroup = null;
         if (contactTypeEnum == UserContactTypeEnum.GROUP) {
             targetGroup = groupMapper.selectById(contactId);
@@ -311,6 +325,8 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         long now = System.currentTimeMillis();
         Long sourceMessageId = message.getMessageId();
         message.setMessageId(null);
+        // 转发是独立消息，不能复用原消息的客户端幂等ID，否则会撞 (send_user_id, client_msg_id) 唯一索引
+        message.setClientMsgId(null);
         message.setSessionId(sessionId);
         message.setSendUserId(currUserId);
         message.setSendTime(now);
@@ -336,8 +352,8 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (!Objects.equals(message.getMessageType(), MessageTypeEnum.SYSTEM_NOTICE.getType())) {
             lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? senderName + ": " : "") + lastMessage;
         }
-        if (lastMessage != null && lastMessage.length() > 2000) {
-            lastMessage = StringTools.substringByChars(lastMessage, 2000);
+        if (lastMessage != null && lastMessage.codePointCount(0, lastMessage.length()) > 2000) {
+            lastMessage = StringTools.substringByCodePoints(lastMessage, 2000);
         }
         // 如果是用户发送的消息，收集对应指标
         chatMessageMetricsCollector.recordChatMessage(message);
@@ -354,7 +370,28 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             res.setContactName(targetGroup.getGroupName());
         }
         // 事务提交后再推送，避免回滚后客户端已收到消息
-        TransactionUtils.afterCommit(() -> channelContextUtils.sendChatMessage(res));
+        TransactionUtils.afterCommit(() -> {
+            channelContextUtils.sendChatMessage(res);
+            dispatchRobotReply(currUserId, sessionId, message);
+        });
         return res;
+    }
+
+    // 转发给机器人同样需要触发 AI 回复，与直接发送保持同一路由规则
+    private void dispatchRobotReply(String senderUserId, String sessionId, ChatMessage message) {
+        if (!ROBOT_USER_ID.equals(message.getContactId())
+                || !UserContactTypeEnum.USER.getType().equals(message.getContactType())) {
+            return;
+        }
+        MessageTypeEnum messageTypeEnum = MessageTypeEnum.getByType(message.getMessageType());
+        if (messageTypeEnum != MessageTypeEnum.TEXT && messageTypeEnum != MessageTypeEnum.FILE
+                && messageTypeEnum != MessageTypeEnum.VOICE) {
+            return;
+        }
+        IAiRobotService aiRobotService = aiRobotServiceProvider.getIfAvailable();
+        if (aiRobotService != null) {
+            aiRobotService.triggerReply(sessionId, senderUserId, message.getMessageType(), message.getFileType(),
+                    message.getMessageContent(), message.getFileName(), message.getFileId());
+        }
     }
 }

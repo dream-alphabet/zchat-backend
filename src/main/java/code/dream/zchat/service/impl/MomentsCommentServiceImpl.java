@@ -145,22 +145,27 @@ public class MomentsCommentServiceImpl extends ServiceImpl<MomentsCommentMapper,
             throw new AppException("无权限删除此评论");
         }
 
-        // 连同所有子回复一起软删除，避免时间线留下孤立回复
-        Set<Integer> ids = new HashSet<>();
-        ids.add(commentId);
-        List<Integer> frontier = List.of(commentId);
-        while (!frontier.isEmpty()) {
-            List<MomentsComment> children = list(new LambdaQueryWrapper<MomentsComment>()
-                    .eq(MomentsComment::getPostId, comment.getPostId())
-                    .in(MomentsComment::getParentId, frontier)
-                    .eq(MomentsComment::getStatus, 0));
-            List<Integer> next = new ArrayList<>();
-            for (MomentsComment child : children) {
-                if (ids.add(child.getId())) {
-                    next.add(child.getId());
-                }
+        // 一次查出该动态所有有效评论，在内存里按父子关系收集后代，避免按层级逐次查库
+        List<MomentsComment> activeComments = list(new LambdaQueryWrapper<MomentsComment>()
+                .eq(MomentsComment::getPostId, comment.getPostId())
+                .eq(MomentsComment::getStatus, 0));
+        Map<Integer, List<Integer>> childrenByParent = new HashMap<>();
+        for (MomentsComment item : activeComments) {
+            if (item.getParentId() != null && item.getId() != null) {
+                childrenByParent.computeIfAbsent(item.getParentId(), k -> new ArrayList<>()).add(item.getId());
             }
-            frontier = next;
+        }
+        Set<Integer> ids = new HashSet<>();
+        java.util.Deque<Integer> stack = new java.util.ArrayDeque<>();
+        stack.push(commentId);
+        while (!stack.isEmpty()) {
+            Integer current = stack.pop();
+            if (!ids.add(current)) {
+                continue;
+            }
+            for (Integer childId : childrenByParent.getOrDefault(current, List.of())) {
+                stack.push(childId);
+            }
         }
         update(new LambdaUpdateWrapper<MomentsComment>()
                 .in(MomentsComment::getId, ids)

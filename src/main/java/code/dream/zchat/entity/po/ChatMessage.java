@@ -110,4 +110,10 @@ public class ChatMessage implements Serializable {
      */
     @TableField("data")
     private String data;
+
+    /**
+     * 客户端消息幂等ID，仅用于发送重试去重
+     */
+    @TableField("client_msg_id")
+    private String clientMsgId;
 }

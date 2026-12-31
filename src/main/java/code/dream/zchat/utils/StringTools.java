@@ -88,16 +88,16 @@ public class StringTools {
     }
 
     /**
-     * 按 UTF-16 长度截断，避免把 emoji 等代理对切成孤立代理导致 utf8mb4 写入失败
+     * 按 code point 截断（与 MySQL varchar 字符计数一致），不切开代理对
      */
-    public static String substringByChars(String str, int maxLength) {
-        if (str == null || str.length() <= maxLength) {
+    public static String substringByCodePoints(String str, int maxLength) {
+        if (str == null || maxLength <= 0) {
+            return str == null ? null : "";
+        }
+        if (str.codePointCount(0, str.length()) <= maxLength) {
             return str;
         }
-        int end = maxLength;
-        if (Character.isHighSurrogate(str.charAt(end - 1))) {
-            end--;
-        }
+        int end = str.offsetByCodePoints(0, maxLength);
         return str.substring(0, end);
     }
 

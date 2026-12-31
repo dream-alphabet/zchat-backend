@@ -191,7 +191,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         // 删除当前用户(群主)与群聊的联系人和会话信息
         String sessionId = StringTools.getGroupChatSessionId(groupId);
         userContactMapper.updateUserContactStatus(currUserId, groupId, UserContactStatusEnum.DELETE.getStatus());
-        FileController.evictUser(currUserId);
+        TransactionUtils.afterCommit(() -> FileController.evictUser(currUserId));
         chatSessionUserMapper.deleteSessionUser(currUserId, groupId);
         // 删除所有群聊申请
         userContactApplyMapper.deleteByGroupId(groupId);

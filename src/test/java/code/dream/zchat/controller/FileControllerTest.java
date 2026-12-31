@@ -79,7 +79,7 @@ class FileControllerTest {
         when(chatMessageMapper.countDirectFileAccess(12, "U1")).thenReturn(1);
         controller.canAccessCached("messages", "12.jpg", "U1");
 
-        FileController.evictFile("messages", 12);
+        FileController.evictFile(12);
 
         when(chatMessageMapper.countDirectFileAccess(12, "U1")).thenReturn(0);
         assertThat(controller.canAccessCached("messages", "12.jpg", "U1")).isFalse();

@@ -3,6 +3,7 @@ package code.dream.zchat.service.impl;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import cn.hutool.json.JSONNull;
 import code.dream.zchat.collector.ChatMessageMetricsCollector;
 import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
@@ -37,6 +38,9 @@ import java.util.List;
 import static code.dream.zchat.constants.Constants.MESSAGE_FOLDER;
 import static code.dream.zchat.constants.Constants.ROBOT_NICKNAME;
 import static code.dream.zchat.constants.Constants.ROBOT_USER_ID;
+import static code.dream.zchat.constants.Constants.UPLOAD_QUOTA_BYTES_PER_MINUTE;
+import static code.dream.zchat.constants.Constants.UPLOAD_QUOTA_KEY_PREFIX;
+import static code.dream.zchat.constants.Constants.UPLOAD_QUOTA_WINDOW_SECONDS;
 
 /**
  * <p>
@@ -66,7 +70,6 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private static final long VOICE_MAX_SIZE = 5 * 1024 * 1024L;
     private static final java.util.Set<String> VOICE_EXTS =
             java.util.Set.of(".m4a", ".aac", ".mp3", ".wav", ".ogg", ".amr");
-
     @Override
     public List<ChatSessionRes> getSessionList() {
         // 当前用户
@@ -76,6 +79,13 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
 
     @Override
     public ChatMessageRes sendMessage(SendMsgReq sendMsgReq, String senderUserId) {
+        String clientMsgId = normalizeClientMsgId(sendMsgReq.getClientMsgId());
+        if (clientMsgId != null) {
+            ChatMessage existing = chatMessageMapper.selectByClientMsgId(senderUserId, clientMsgId);
+            if (existing != null) {
+                return duplicateSendRes(existing, sendMsgReq, senderUserId);
+            }
+        }
         // 文件消息先完成好友/会话/群状态等轻量校验，避免非法请求也先落盘大文件
         if (isUploadMessageType(sendMsgReq.getMessageType())) {
             validateMessageTarget(sendMsgReq, senderUserId, true);
@@ -84,14 +94,163 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         ChatFileService.PreparedFile preparedFile = prepareFileMessage(sendMsgReq);
         try {
             return transactionTemplate.execute(status -> doSendMessage(sendMsgReq, senderUserId, preparedFile));
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 并发重试时唯一索引兜底：首请求已提交则回滚本次事务并返回那条消息
+            if (clientMsgId == null) {
+                throw e;
+            }
+            ChatMessage existing = chatMessageMapper.selectByClientMsgId(senderUserId, clientMsgId);
+            if (existing == null) {
+                throw e;
+            }
+            return duplicateSendRes(existing, sendMsgReq, senderUserId);
         } finally {
             chatFileService.discard(preparedFile);
         }
     }
 
+    private static String normalizeClientMsgId(String clientMsgId) {
+        return StringTools.isEmpty(clientMsgId) ? null : clientMsgId.trim();
+    }
+
+    // 同一发送者+clientMsgId 的重试只允许返回同一条消息，防止把标识复用到别的会话
+    private ChatMessageRes duplicateSendRes(ChatMessage existing, SendMsgReq sendMsgReq, String senderUserId) {
+        if (!java.util.Objects.equals(existing.getContactId(), sendMsgReq.getContactId())
+                || !java.util.Objects.equals(existing.getContactType(), sendMsgReq.getContactType())) {
+            throw new AppException("消息标识重复");
+        }
+        ChatMessageRes res = BeanUtil.copyProperties(existing, ChatMessageRes.class);
+        User contextUser = UserContextUtils.getUser();
+        String senderNickname = contextUser != null && senderUserId.equals(contextUser.getUserId())
+                ? contextUser.getNickname() : null;
+        if (senderNickname == null) {
+            User sender = ROBOT_USER_ID.equals(senderUserId) ? null : userMapper.selectById(senderUserId);
+            senderNickname = sender == null ? ROBOT_NICKNAME : sender.getNickname();
+        }
+        if (UserContactTypeEnum.GROUP.getType().equals(existing.getContactType())) {
+            UserContact senderContact = userContactMapper.findByUserIdAndContactId(senderUserId, existing.getContactId());
+            if (senderContact != null && !StringTools.isEmpty(senderContact.getGroupNickname())) {
+                senderNickname = senderContact.getGroupNickname();
+            }
+        } else if (UserContactTypeEnum.USER.getType().equals(existing.getContactType())) {
+            // 私聊发送方名称使用接收方设置的备注，和首次发送响应保持一致
+            UserContact receiverContact = userContactMapper.findByUserIdAndContactId(existing.getContactId(), senderUserId);
+            if (receiverContact != null && !StringTools.isEmpty(receiverContact.getRemark())) {
+                senderNickname = receiverContact.getRemark();
+            }
+        }
+        res.setSendUserNickname(senderNickname);
+        return res;
+    }
+
     private boolean isUploadMessageType(Integer messageType) {
         MessageTypeEnum messageTypeEnum = MessageTypeEnum.getByType(messageType);
         return messageTypeEnum == MessageTypeEnum.FILE || messageTypeEnum == MessageTypeEnum.VOICE;
+    }
+
+    // data 递归最大深度，防止超深嵌套 JSON 打爆栈；解析前括号粗查阈值取 2 倍留余量（见 exceedsJsonDepth 调用）
+    private static final int DATA_MAX_DEPTH = 32;
+
+    // 递归收集 data / 聊天记录快照（含嵌套的 item.data 字符串）里的全部 fileId
+    private java.util.Set<Integer> collectDataFileIds(Object node, int depth, String errorMessage) {
+        if (depth > DATA_MAX_DEPTH) {
+            throw new AppException(errorMessage);
+        }
+        java.util.Set<Integer> fileIds = new java.util.HashSet<>();
+        if (node instanceof JSONObject obj) {
+            Object fileId = obj.get("fileId");
+            // JSON 里的 null 反序列化为 JSONNull，应视为未提供 fileId（如聊天记录里的文本消息）
+            if (fileId != null && !(fileId instanceof JSONNull)) {
+                Integer id;
+                try {
+                    id = obj.getInt("fileId");
+                } catch (Exception e) {
+                    throw new AppException(errorMessage);
+                }
+                if (id == null) {
+                    throw new AppException(errorMessage);
+                }
+                fileIds.add(id);
+            }
+            for (java.util.Map.Entry<String, Object> entry : obj.entrySet()) {
+                Object value = entry.getValue();
+                if ("data".equals(entry.getKey()) && value instanceof CharSequence cs) {
+                    String nested = cs.toString().trim();
+                    if (!nested.isEmpty()) {
+                        if (exceedsJsonDepth(nested, DATA_MAX_DEPTH * 2)) {
+                            throw new AppException(errorMessage);
+                        }
+                        try {
+                            Object parsed = nested.startsWith("[")
+                                    ? JSONUtil.parseArray(nested) : JSONUtil.parseObj(nested);
+                            fileIds.addAll(collectDataFileIds(parsed, depth + 1, errorMessage));
+                        } catch (AppException e) {
+                            throw e;
+                        } catch (Exception e) {
+                            throw new AppException(errorMessage);
+                        }
+                    }
+                } else {
+                    fileIds.addAll(collectDataFileIds(value, depth + 1, errorMessage));
+                }
+            }
+        } else if (node instanceof Iterable<?> list) {
+            for (Object item : list) {
+                fileIds.addAll(collectDataFileIds(item, depth + 1, errorMessage));
+            }
+        }
+        return fileIds;
+    }
+
+    // 粗查 JSON 嵌套深度：跳过字符串字面量后数括号，超限直接拒绝（避免 Hutool 递归解析栈溢出）
+    private boolean exceedsJsonDepth(String json, int maxDepth) {
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inString = true;
+            } else if (c == '{' || c == '[') {
+                if (++depth > maxDepth) {
+                    return true;
+                }
+            } else if (c == '}' || c == ']') {
+                depth--;
+            }
+        }
+        return false;
+    }
+
+    // 校验 data 里出现的所有 fileId 都属于发送者可访问的会话（直接文件或快照文件），防止借 data 读到别人的文件
+    private void validateDataFileIds(String data, String senderUserId) {
+        java.util.Set<Integer> fileIds;
+        try {
+            fileIds = collectDataFileIds(JSONUtil.parseObj(data), 0, "消息附加数据无效");
+        } catch (AppException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AppException("消息附加数据无效");
+        }
+        if (fileIds.isEmpty()) {
+            return;
+        }
+        // 快照消息本身会走专门校验并打标记，调用方已排除 CHAT_RECORD
+        java.util.Set<Integer> accessible = new java.util.HashSet<>(
+                chatMessageMapper.selectAccessibleFileIds(fileIds, senderUserId));
+        if (!accessible.containsAll(fileIds)) {
+            throw new AppException("消息附加数据无效");
+        }
     }
 
     private record MessageCheck(UserContactTypeEnum contactTypeEnum, MessageTypeEnum messageTypeEnum,
@@ -117,11 +276,13 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             throw new AppException("消息内容不能为空");
         }
         // RTC 信令包含完整 SDP，允许更大上限；其余消息仍受 chat_message.message_content varchar(2000) 限制
+        // MySQL varchar(2000) 按字符计数，这里统一用 code point 判断，避免 emoji 被按 UTF-16 长度误算
+        int contentChars = messageContent.codePointCount(0, messageContent.length());
         if (messageTypeEnum == MessageTypeEnum.RTC_SIGNAL) {
-            if (messageContent.length() > 64 * 1024) {
+            if (contentChars > 64 * 1024) {
                 throw new AppException("信令内容过长");
             }
-        } else if (messageContent.length() > 2000) {
+        } else if (contentChars > 2000) {
             throw new AppException("消息内容不能超过2000字");
         }
         String contactId = sendMsgReq.getContactId();
@@ -181,6 +342,11 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                     || !UserContactStatusEnum.FRIEND.getStatus().equals(signalContact.getStatus())) {
                 throw new AppException("您与对方不是好友关系");
             }
+            UserContact reverseSignalContact = userContactMapper.findByUserIdAndContactId(contactId, senderUserId);
+            if (reverseSignalContact == null
+                    || !UserContactStatusEnum.FRIEND.getStatus().equals(reverseSignalContact.getStatus())) {
+                throw new AppException("您与对方不是好友关系");
+            }
         }
         // RTC 信令只能由当前成对通话锁的双方在单聊会话中发送，会话 id 以通话锁为准（不依赖会话 id 生成规则）
         RtcLockPair rtcLocks = messageTypeEnum == MessageTypeEnum.RTC_SIGNAL
@@ -194,19 +360,19 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             if (contactTypeEnum != UserContactTypeEnum.USER) {
                 throw new AppException("目前仅支持好友间音视频通话");
             }
-            // 被删除/拉黑后对方行状态会变化，校验时只确认了当前用户一侧，这里补查双方仍是好友
-            UserContact reverseContact = userContactMapper.findByUserIdAndContactId(contactId, senderUserId);
-            if (reverseContact == null
-                    || !UserContactStatusEnum.FRIEND.getStatus().equals(reverseContact.getStatus())) {
-                throw new AppException("您与对方不是好友关系");
-            }
             if (redisUtils.getHeartbeat(contactId) == null) {
                 throw new AppException("对方不在线");
             }
         }
-        // RTC 信令不落库也不需要接收方备注；只在普通消息时查接收方设置的反向联系人
-        UserContact contact = isRtcSignal ? null
-                : userContactMapper.findByUserIdAndContactId(contactId, senderUserId);
+        // 单聊消息一次查出接收方视角的联系人行，同时用于备注和反向好友校验；群聊/信令不需要
+        UserContact contact = null;
+        if (!isRtcSignal && contactTypeEnum == UserContactTypeEnum.USER) {
+            contact = userContactMapper.findByUserIdAndContactId(contactId, senderUserId);
+            if (contact == null
+                    || !UserContactStatusEnum.FRIEND.getStatus().equals(contact.getStatus())) {
+                throw new AppException("您与对方不是好友关系");
+            }
+        }
         // 插入消息
         long now = System.currentTimeMillis();
         ChatMessage chatMessage = new ChatMessage();
@@ -215,14 +381,24 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         chatMessage.setMessageContent(messageContent);
         chatMessage.setContactId(contactId);
         chatMessage.setContactType(contactType);
-        String data = sendMsgReq.getData();
+        chatMessage.setClientMsgId(normalizeClientMsgId(sendMsgReq.getClientMsgId()));
+        // RTC 信令不落库，附加数据无意义且可能被滥用，直接忽略
+        String data = isRtcSignal ? null : sendMsgReq.getData();
         if (!StringTools.isEmpty(data)) {
             // 所有消息类型统一限制附加数据大小，防止超大 JSON 打满内存/数据库
             if (data.length() > 1024 * 1024) {
                 throw new AppException("消息附加数据过大");
             }
-            if (!JSONUtil.isTypeJSON(data)) {
+            if (!JSONUtil.isTypeJSONObject(data)) {
                 throw new AppException("消息附加数据无效");
+            }
+            // 先按括号深度粗查一遍，防止超深 JSON 在 Hutool 递归解析时就栈溢出
+            if (exceedsJsonDepth(data, DATA_MAX_DEPTH * 2)) {
+                throw new AppException("消息附加数据无效");
+            }
+            // data 里可能被机器人/客户端当作文件引用（包括嵌套结构），统一校验附件确实属于发送者可访问的会话
+            if (messageTypeEnum != MessageTypeEnum.CHAT_RECORD) {
+                validateDataFileIds(data, senderUserId);
             }
             chatMessage.setData(data);
         }
@@ -262,18 +438,12 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                     if (item == null) {
                         throw new AppException("聊天记录无效");
                     }
-                    if (item.get("fileId") != null) {
-                        Integer fileId = item.getInt("fileId");
-                        if (fileId == null) {
-                            throw new AppException("聊天记录无效");
-                        }
-                        fileIds.add(fileId);
-                    }
+                    fileIds.addAll(collectDataFileIds(item, 0, "聊天记录无效"));
                 }
-                // 一次查询校验全部 fileId，避免合并转发时逐个文件查库
+                // 一次查询校验全部 fileId（含快照里的嵌套聊天记录），避免合并转发时逐个文件查库
                 if (!fileIds.isEmpty()) {
                     java.util.Set<Integer> accessible = new java.util.HashSet<>(
-                            chatMessageMapper.selectDirectAccessibleFileIds(fileIds, senderUserId));
+                            chatMessageMapper.selectAccessibleFileIds(fileIds, senderUserId));
                     if (!accessible.containsAll(fileIds)) {
                         throw new AppException("聊天记录无效");
                     }
@@ -320,6 +490,18 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         // 如果是webrtc信令消息，不需要插入到数据库
         if (messageTypeEnum != MessageTypeEnum.RTC_SIGNAL) {
             chatMessageMapper.insert(chatMessage);
+            // 文件/语音配额在消息插入成功后才扣：并发重试撞唯一键的请求在 insert 就失败，不会多扣配额
+            if (MessageTypeEnum.FILE == messageTypeEnum || MessageTypeEnum.VOICE == messageTypeEnum) {
+                String quotaKey = UPLOAD_QUOTA_KEY_PREFIX + senderUserId;
+                String quotaReservation = quotaKey + ":refund:" + java.util.UUID.randomUUID();
+                long quotaBytes = chatMessage.getFileSize();
+                if (!redisUtils.tryAddQuota(quotaKey, quotaReservation, quotaBytes,
+                        UPLOAD_QUOTA_BYTES_PER_MINUTE, UPLOAD_QUOTA_WINDOW_SECONDS)) {
+                    throw new AppException("上传内容过多，请稍后再试");
+                }
+                // 事务回滚时退回本次配额；提交成功不退
+                TransactionUtils.onRollback(() -> redisUtils.refundQuota(quotaKey, quotaReservation, quotaBytes));
+            }
             if (isCallMessage) {
                 Long callMessageId = chatMessage.getMessageId();
                 // 加锁成功后直接用返回值做回滚释放，不再重新 getRtcLock，避免期间锁过期后被别人的新锁覆盖导致误删
@@ -348,8 +530,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                 }
                 lastMessage = (contactTypeEnum == UserContactTypeEnum.GROUP ? senderNickname + ": " : "") + lastMessage;
             }
-            if (lastMessage != null && lastMessage.length() > 2000) {
-                lastMessage = StringTools.substringByChars(lastMessage, 2000);
+            if (lastMessage != null && lastMessage.codePointCount(0, lastMessage.length()) > 2000) {
+                lastMessage = StringTools.substringByCodePoints(lastMessage, 2000);
             }
             // 如果是用户发送的消息，收集对应指标
             if (chatMessage.getSendUserId() != null) {
@@ -521,7 +703,19 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             throw new AppException("信令格式无效");
         }
         Object signalType = rtcSignal.get("type");
-        JSONObject signalData = rtcSignal.getJSONObject("data");
+        // candidates 的 data 是候选数组；callEnd/established 必须是对象，其他非法类型统一报业务错误
+        boolean objectDataRequired = RTCSignalEnum.CALL_END.getType().equals(signalType)
+                || RTCSignalEnum.ESTABLISHED.getType().equals(signalType);
+        Object dataValue = rtcSignal.get("data");
+        if (dataValue instanceof cn.hutool.json.JSONNull) {
+            dataValue = null;
+        }
+        JSONObject signalData = null;
+        if (dataValue instanceof JSONObject obj) {
+            signalData = obj;
+        } else if (dataValue != null && objectDataRequired) {
+            throw new AppException("信令格式无效");
+        }
         if (RTCSignalEnum.CALL_END.getType().equals(signalType)) {
             return handleCallEnd(chatMessage, senderUserId, contactId, sessionId, signalData, rtcLocks);
         }
@@ -531,7 +725,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             redisUtils.rtcExtendIfEquals(contactId, rtcLocks.contactLock());
         }
         if (RTCSignalEnum.ESTABLISHED.getType().equals(signalType) && signalData != null && rtcLocks != null) {
-            Long messageId = signalData.getLong("messageId");
+            Long messageId = parseLongOrNull(signalData, "messageId");
             if (!isStaleCallSignal(messageId, rtcLocks)
                     && isCallMessageInPair(messageId, sessionId, senderUserId, contactId)) {
                 redisUtils.setRtcStartTime(sessionId, messageId);
@@ -543,13 +737,25 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         return false;
     }
 
+    // 客户端传入的 messageId 可能是任意类型，转换失败按 null 处理，避免当作 500 抛出
+    private static Long parseLongOrNull(JSONObject json, String key) {
+        if (json == null || json.get(key) == null) {
+            return null;
+        }
+        try {
+            return json.getLong(key);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     // 挂断：必须确认发送方持有与当前联系人的通话锁才释放双方锁，避免任意好友伪造挂断清掉别人的锁
     private boolean handleCallEnd(ChatMessage chatMessage, String senderUserId, String contactId,
                                   String sessionId, JSONObject signalData, RtcLockPair rtcLocks) {
         if (rtcLocks == null) {
             return false;
         }
-        Long signalMessageId = signalData == null ? null : signalData.getLong("messageId");
+        Long signalMessageId = parseLongOrNull(signalData, "messageId");
         // 上一通电话的迟到/重复挂断信令不能释放新通话的锁和开始时间
         if (isStaleCallSignal(signalMessageId, rtcLocks)) {
             throw new AppException("通话不存在");

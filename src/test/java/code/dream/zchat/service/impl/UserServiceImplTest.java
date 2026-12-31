@@ -189,4 +189,26 @@ class UserServiceImplTest {
         verify(channelContextUtils).logout("U1");
         verify(redisUtils).refreshToken(user, res.getToken());
     }
+
+    // 个性签名按 Unicode 字符计数，101 个 emoji 只有 101 字，不能被 UTF-16 长度误拒
+    @Test
+    void updateInfoCountsEmojiAsOneCharacter() {
+        User loginUser = new User();
+        loginUser.setUserId("U1");
+        code.dream.zchat.utils.UserContextUtils.setUser(loginUser);
+        try {
+            code.dream.zchat.entity.req.user.UpdateUserInfoReq req =
+                    new code.dream.zchat.entity.req.user.UpdateUserInfoReq();
+            req.setPersonDesc("\uD83D\uDE00".repeat(101));
+            when(userMapper.update(any(), any())).thenReturn(1);
+            when(userMapper.selectById("U1")).thenReturn(loginUser);
+
+            User res = service.updateInfo(req);
+
+            assertThat(res).isSameAs(loginUser);
+            verify(userMapper).update(any(), any());
+        } finally {
+            code.dream.zchat.utils.UserContextUtils.removeUser();
+        }
+    }
 }

@@ -6,6 +6,7 @@ import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.po.UserContactApply;
 import code.dream.zchat.entity.req.contact.HandleApplyReq;
 import code.dream.zchat.entity.req.contact.SendApplyReq;
+import code.dream.zchat.entity.req.contact.UpdateContactSettingReq;
 import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.exception.AppException;
@@ -18,7 +19,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -60,6 +63,7 @@ class UserContactServiceImplTest {
                 UserContact.class);
         service = new UserContactServiceImpl(userMapper, groupMapper, userContactMapper, userContactApplyMapper,
                 chatSessionMapper, chatSessionUserMapper, channelContextUtils, chatSessionService);
+        ReflectionTestUtils.setField(service, "baseMapper", userContactMapper);
     }
 
     @AfterEach
@@ -292,5 +296,54 @@ class UserContactServiceImplTest {
         } finally {
             org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
         }
+    }
+
+    // 重新加好友时把两边状态都恢复为 FRIEND，避免旧行停在 DELETE/BE_DELETED 导致单边不可发
+    @Test
+    void readdFriendResetsBothSidesToFriend() {
+        loginAs("U1");
+        User target = new User();
+        target.setUserId("U2");
+        target.setJoinType(0);
+        when(userMapper.selectById("U2")).thenReturn(target);
+        when(userContactMapper.update(any(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class)))
+                .thenReturn(0);
+        SendApplyReq req = new SendApplyReq();
+        req.setContactId("U2");
+
+        service.sendApply(req);
+
+        // 双方各 upsertContact 一次，均恢复为好友
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<UserContact>>
+                captor = org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(userContactMapper, times(2)).update(captor.capture());
+        assertThat(captor.getAllValues()).hasSize(2);
+        for (var wrapper : captor.getAllValues()) {
+            assertThat(String.valueOf(wrapper.getSqlSet())).contains("status").contains("create_time");
+            assertThat(wrapper.getParamNameValuePairs().values()).contains(1);
+        }
+    }
+
+    // 收紧“仅聊天”权限后必须清理对方的文件鉴权缓存
+    @Test
+    void updateSettingPermissionChangeEvictsContactFileCache() {
+        loginAs("U1");
+        UserContact contact = new UserContact();
+        contact.setUserId("U1");
+        contact.setContactId("U2");
+        contact.setContactType(0);
+        contact.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(contact);
+        UpdateContactSettingReq req = new UpdateContactSettingReq();
+        req.setContactId("U2");
+        req.setPermission(1);
+
+        try (MockedStatic<code.dream.zchat.controller.FileController> mocked =
+                     mockStatic(code.dream.zchat.controller.FileController.class)) {
+            service.updateSetting(req);
+
+            mocked.verify(() -> code.dream.zchat.controller.FileController.evictUser("U2"));
+        }
+        verify(userContactMapper).update(any(), any());
     }
 }

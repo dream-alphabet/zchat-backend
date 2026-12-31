@@ -1,13 +1,17 @@
 package code.dream.zchat.service.impl;
 
 import code.dream.zchat.collector.ChatMessageMetricsCollector;
+import code.dream.zchat.entity.po.ChatFile;
+import code.dream.zchat.entity.enums.FileTypeEnum;
 import code.dream.zchat.entity.enums.GroupStatusEnum;
+import code.dream.zchat.entity.enums.MessageStatusEnum;
 import code.dream.zchat.entity.po.ChatMessage;
 import code.dream.zchat.entity.po.ChatSessionUser;
 import code.dream.zchat.entity.po.Group;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
+import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.enums.MessageTypeEnum;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
@@ -15,6 +19,7 @@ import code.dream.zchat.service.ChatFileService;
 import code.dream.zchat.service.ai.IAiRobotService;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
+import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,8 +28,12 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -76,6 +85,7 @@ class ChatSessionServiceImplTest {
             TransactionCallback<?> callback = invocation.getArgument(0);
             return callback.doInTransaction(mock(TransactionStatus.class));
         });
+        lenient().when(redisUtils.tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong())).thenReturn(true);
         service = new ChatSessionServiceImpl(chatSessionUserMapper, userContactMapper, chatMessageMapper,
                 chatFileService, channelContextUtils, userMapper, groupMapper,
                 chatSessionMapper, chatMessageMetricsCollector, redisUtils, aiRobotServiceProvider,
@@ -112,6 +122,8 @@ class ChatSessionServiceImplTest {
         contact.setStatus(1);
         // RTC 信令跳过好友/会话查询，使用 lenient 避免未用 stub 报错
         lenient().when(userContactMapper.findByUserIdAndContactId(senderId, contactId)).thenReturn(contact);
+        // 单聊发送时还会校验接收方一侧的反向好友关系
+        lenient().when(userContactMapper.findByUserIdAndContactId(contactId, senderId)).thenReturn(contact);
         ChatSessionUser sessionUser = new ChatSessionUser();
         sessionUser.setSessionId(userSessionId(senderId, contactId));
         lenient().when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
@@ -377,7 +389,7 @@ class ChatSessionServiceImplTest {
     @Test
     void forgedChatRecordFileRejected() {
         mockFriendAndSession("U1", "U2");
-        when(chatMessageMapper.selectDirectAccessibleFileIds(any(), eq("U1")))
+        when(chatMessageMapper.selectAccessibleFileIds(any(), eq("U1")))
                 .thenReturn(java.util.List.of());
 
         assertThatThrownBy(() -> service.sendMessage(
@@ -392,7 +404,7 @@ class ChatSessionServiceImplTest {
     @Test
     void legitimateChatRecordMarksVerified() {
         mockFriendAndSession("U1", "U2");
-        when(chatMessageMapper.selectDirectAccessibleFileIds(any(), eq("U1")))
+        when(chatMessageMapper.selectAccessibleFileIds(any(), eq("U1")))
                 .thenReturn(java.util.List.of(123));
 
         service.sendMessage(chatRecordReq("{\"messages\":[{\"messageType\":1,\"fileId\":123}]}"), "U1");
@@ -400,10 +412,70 @@ class ChatSessionServiceImplTest {
         ArgumentCaptor<ChatMessage> captor = ArgumentCaptor.forClass(ChatMessage.class);
         verify(chatMessageMapper).insert(captor.capture());
         // 一次批量校验，不逐个文件查库
-        verify(chatMessageMapper, times(1)).selectDirectAccessibleFileIds(any(), eq("U1"));
+        verify(chatMessageMapper, times(1)).selectAccessibleFileIds(any(), eq("U1"));
         assertThat(cn.hutool.json.JSONUtil.parseObj(captor.getValue().getData()).getInt("fileAccessVerified"))
                 .isEqualTo(1);
         verify(channelContextUtils).sendChatMessage(any());
+    }
+
+    // 合并转发里嵌套的聊天记录快照，内层 fileId 也要校验并写入快照文件关系表
+    @Test
+    void nestedChatRecordFileIsValidatedAndRecorded() {
+        mockFriendAndSession("U1", "U2");
+        when(chatMessageMapper.selectAccessibleFileIds(any(), eq("U1")))
+                .thenReturn(java.util.List.of(456));
+        String nested = "{\"messageType\":8,\"messageContent\":\"[1条聊天记录]\","
+                + "\"data\":\"{\\\"messages\\\":[{\\\"messageType\\\":1,\\\"fileId\\\":456}]}\"}";
+
+        service.sendMessage(chatRecordReq("{\"messages\":[" + nested + "]}"), "U1");
+
+        verify(chatMessageMapper).insertRecordFile(any(), eq(456));
+        verify(channelContextUtils).sendChatMessage(any());
+    }
+
+    // 嵌套聊天记录里的未授权 fileId 同样拒绝
+    @Test
+    void forgedNestedChatRecordFileRejected() {
+        mockFriendAndSession("U1", "U2");
+        when(chatMessageMapper.selectAccessibleFileIds(any(), eq("U1")))
+                .thenReturn(java.util.List.of());
+        String nested = "{\"messageType\":8,\"data\":\"{\\\"messages\\\":[{\\\"fileId\\\":789}]}\"}";
+
+        assertThatThrownBy(() -> service.sendMessage(chatRecordReq("{\"messages\":[" + nested + "]}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("聊天记录无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 单聊发送只查一次反向联系人（备注和好友校验复用同一行）
+    @Test
+    void sendMessageQueriesReverseContactOnce() {
+        mockFriendAndSession("U1", "U2");
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("hi");
+
+        service.sendMessage(req, "U1");
+
+        verify(userContactMapper, times(1)).findByUserIdAndContactId("U2", "U1");
+    }
+
+    // RTC 信令 data 类型错误返回业务错误而不是 500，candidates 数组仍允许
+    @Test
+    void malformedRtcSignalDataRejected() {
+        mockFriendAndSession("U1", "U2");
+        String sid = userSessionId("U1", "U2");
+        when(redisUtils.getRtcLock("U1")).thenReturn(rtcLockJson(sid, "U2"));
+        when(redisUtils.getRtcLock("U2")).thenReturn(rtcLockJson(sid, "U1"));
+
+        assertThatThrownBy(() -> service.sendMessage(
+                rtcReq("U2", 0, "{\"type\":\"callEnd\",\"data\":\"oops\"}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("信令格式无效");
+        // candidates 的 data 是数组，不能被当作非法信令拒绝
+        service.sendMessage(rtcReq("U2", 0, "{\"type\":\"candidates\",\"data\":[{\"candidate\":\"c\"}]}"), "U1");
     }
 
     // 发起通话后校验失败(如 data 非法 JSON)事务回滚时，必须释放双方通话锁
@@ -452,6 +524,537 @@ class ChatSessionServiceImplTest {
             verify(redisUtils).rtcUnlockIfEquals("U2", lockU2);
         } finally {
             org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    // 普通消息 data 带未授权 fileId 必须拒绝，防止借机器人读别人文件
+    @Test
+    void plainMessageDataWithInaccessibleFileRejected() {
+        mockFriendAndSession("U1", "U2");
+        when(chatMessageMapper.selectAccessibleFileIds(any(), eq("U1")))
+                .thenReturn(java.util.List.of());
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("看看这张图");
+        req.setData("{\"fileId\":123}");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息附加数据无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // data 嵌套结构里的未授权 fileId 同样要校验，防止绕过顶层检查
+    @Test
+    void nestedDataFileIdAlsoValidated() {
+        mockFriendAndSession("U1", "U2");
+        when(chatMessageMapper.selectAccessibleFileIds(any(), eq("U1")))
+                .thenReturn(java.util.List.of());
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("看看这张图");
+        req.setData("{\"messages\":[{\"fileId\":123}]}");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息附加数据无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 发送方可访问的 data fileId 通过校验并落库（快照来源文件同样合法）
+    @Test
+    void accessibleDataFileIdAllowed() {
+        mockFriendAndSession("U1", "U2");
+        when(chatMessageMapper.selectAccessibleFileIds(any(), eq("U1")))
+                .thenReturn(java.util.List.of(123));
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("看看这张图");
+        req.setData("{\"fileId\":123}");
+
+        service.sendMessage(req, "U1");
+
+        verify(chatMessageMapper).insert(any(ChatMessage.class));
+    }
+
+    // data 不是 JSON 对象（数组/字符串）应返回业务错误而不是 500
+    @Test
+    void nonObjectDataRejected() {
+        mockFriendAndSession("U1", "U2");
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("hi");
+        req.setData("[1,2]");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息附加数据无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 单聊发送要求接收方一侧也仍是好友，单删/拉黑后状态不一致时不能继续发送
+    @Test
+    void sendMessageAfterSingleSideDeleteRejected() {
+        mockFriendAndSession("U1", "U2");
+        UserContact beDeleted = new UserContact();
+        beDeleted.setUserId("U2");
+        beDeleted.setContactId("U1");
+        beDeleted.setContactType(0);
+        beDeleted.setStatus(3);
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(beDeleted);
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("hi");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("您与对方不是好友关系");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 快照关系表里的 fileId 也属于可访问文件，不能误拒
+    @Test
+    void snapshotFileIdInDataAllowed() {
+        mockFriendAndSession("U1", "U2");
+        when(chatMessageMapper.selectAccessibleFileIds(any(), eq("U1")))
+                .thenReturn(java.util.List.of(456));
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("快照文件");
+        req.setData("{\"fileId\":456}");
+
+        service.sendMessage(req, "U1");
+
+        verify(chatMessageMapper).insert(any(ChatMessage.class));
+    }
+
+    // 深层嵌套 JSON 应返回业务错误，不能栈溢出
+    @Test
+    void deeplyNestedDataRejected() {
+        mockFriendAndSession("U1", "U2");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 64; i++) {
+            sb.append('[');
+        }
+        sb.append("1");
+        for (int i = 0; i < 64; i++) {
+            sb.append(']');
+        }
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("deep");
+        req.setData("{\"x\":" + sb + "}");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息附加数据无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 超深 JSON 在 Hutool 解析前就被拒绝，不能栈溢出
+    @Test
+    void extremelyDeepJsonRejectedBeforeParse() {
+        mockFriendAndSession("U1", "U2");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 500; i++) {
+            sb.append('[');
+        }
+        sb.append("1");
+        for (int i = 0; i < 500; i++) {
+            sb.append(']');
+        }
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("deep");
+        req.setData("{\"x\":" + sb + "}");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息附加数据无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 深层 JSON 藏在 data 字符串里时，外层括号扫描看不到，必须在解析前单独检查
+    @Test
+    void deeplyNestedJsonStringDataRejectedBeforeParse() {
+        mockFriendAndSession("U1", "U2");
+        StringBuilder nested = new StringBuilder();
+        for (int i = 0; i < 5000; i++) {
+            nested.append("{\"a\":");
+        }
+        nested.append('1');
+        for (int i = 0; i < 5000; i++) {
+            nested.append('}');
+        }
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("deep nested");
+        req.setData(cn.hutool.json.JSONUtil.toJsonStr(
+                java.util.Map.of("data", nested.toString())));
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息附加数据无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 重试携带同一个 clientMsgId：直接返回已落库的消息，不重复插入也不重复上传
+    @Test
+    void retryWithSameClientMsgIdReturnsExistingMessage() {
+        User user = new User();
+        user.setUserId("U1");
+        user.setNickname("u1");
+        UserContextUtils.setUser(user);
+        try {
+            SendMsgReq req = new SendMsgReq();
+            req.setClientMsgId("client-1");
+            req.setContactId("U2");
+            req.setContactType(0);
+            req.setMessageType(MessageTypeEnum.TEXT.getType());
+            req.setMessageContent("hi");
+            ChatMessage existing = new ChatMessage();
+            existing.setMessageId(55L);
+            existing.setClientMsgId("client-1");
+            existing.setSessionId("s1");
+            existing.setContactId("U2");
+            existing.setContactType(0);
+            existing.setMessageType(MessageTypeEnum.TEXT.getType());
+            existing.setMessageContent("hi");
+            existing.setSendUserId("U1");
+            existing.setSendTime(123L);
+            existing.setStatus(MessageStatusEnum.SENT.getStatus());
+            when(chatMessageMapper.selectByClientMsgId("U1", "client-1")).thenReturn(existing);
+
+            ChatMessageRes res = service.sendMessage(req, "U1");
+
+            assertThat(res.getMessageId()).isEqualTo(55L);
+            assertThat(res.getClientMsgId()).isEqualTo("client-1");
+            assertThat(res.getSendUserNickname()).isEqualTo("u1");
+            verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+            verifyNoInteractions(chatSessionUserMapper, chatFileService);
+        } finally {
+            UserContextUtils.removeUser();
+        }
+    }
+
+    // 私聊重试幂等返回时，发送方名称要用接收方设置的备注，与首次发送响应一致
+    @Test
+    void retryWithSameClientMsgIdForPrivateChatUsesReceiverRemark() {
+        User user = new User();
+        user.setUserId("U1");
+        user.setNickname("u1");
+        UserContextUtils.setUser(user);
+        try {
+            SendMsgReq req = new SendMsgReq();
+            req.setClientMsgId("client-1");
+            req.setContactId("U2");
+            req.setContactType(0);
+            req.setMessageType(MessageTypeEnum.TEXT.getType());
+            req.setMessageContent("hi");
+            ChatMessage existing = new ChatMessage();
+            existing.setMessageId(55L);
+            existing.setClientMsgId("client-1");
+            existing.setSessionId("s1");
+            existing.setContactId("U2");
+            existing.setContactType(0);
+            existing.setMessageType(MessageTypeEnum.TEXT.getType());
+            existing.setMessageContent("hi");
+            existing.setSendUserId("U1");
+            existing.setSendTime(123L);
+            existing.setStatus(MessageStatusEnum.SENT.getStatus());
+            when(chatMessageMapper.selectByClientMsgId("U1", "client-1")).thenReturn(existing);
+            UserContact receiverContact = new UserContact();
+            receiverContact.setRemark("老友");
+            when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(receiverContact);
+
+            ChatMessageRes res = service.sendMessage(req, "U1");
+
+            assertThat(res.getMessageId()).isEqualTo(55L);
+            assertThat(res.getSendUserNickname()).isEqualTo("老友");
+        } finally {
+            UserContextUtils.removeUser();
+        }
+    }
+
+    // 聊天记录快照里 fileId 为 null（文本消息）应视为无文件；嵌套快照里的合法 fileId 仍校验并落关系表
+    @Test
+    void chatRecordNullFileIdTreatedAsAbsentAndNestedFilesStillValidated() {
+        mockFriendAndSession("U1", "U2");
+        when(chatMessageMapper.selectAccessibleFileIds(any(), eq("U1")))
+                .thenReturn(java.util.List.of(123, 456));
+        String nested = "{\"messageType\":8,\"fileId\":null,\"data\":\"{\\\"messages\\\":["
+                + "{\\\"messageType\\\":0,\\\"fileId\\\":null},{\\\"messageType\\\":1,\\\"fileId\\\":456}]}\"}";
+        String data = "{\"messages\":[{\"messageType\":0,\"fileId\":null},"
+                + "{\"messageType\":1,\"fileId\":123}," + nested + "]}";
+
+        service.sendMessage(chatRecordReq(data), "U1");
+
+        ArgumentCaptor<ChatMessage> captor = ArgumentCaptor.forClass(ChatMessage.class);
+        verify(chatMessageMapper).insert(captor.capture());
+        assertThat(cn.hutool.json.JSONUtil.parseObj(captor.getValue().getData()).getInt("fileAccessVerified"))
+                .isEqualTo(1);
+        verify(chatMessageMapper).insertRecordFile(any(), eq(123));
+        verify(chatMessageMapper).insertRecordFile(any(), eq(456));
+        verify(channelContextUtils).sendChatMessage(any());
+    }
+
+    // data 首尾是花括号但 JSON 非法时，返回业务异常而不是 500
+    @Test
+    void malformedDataJsonRejectedAsBusinessError() {
+        mockFriendAndSession("U1", "U2");
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("hi");
+        req.setData("{\"a\":}");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息附加数据无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 文件消息扣配额后事务回滚要按字节退款
+    @Test
+    void fileUploadQuotaRefundedOnRollback() {
+        mockFriendAndSession("U1", "U2");
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.FILE.getType());
+        req.setMessageContent("[文件]");
+        req.setFile(new MockMultipartFile("file", "a.txt", "text/plain", new byte[]{1}));
+        ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
+                "/tmp/a.tmp", "hash", "/tmp", "a.txt", 1L, FileTypeEnum.FILE);
+        when(chatFileService.prepare(any(), any(), any())).thenReturn(prepared);
+        ChatFile saved = new ChatFile();
+        saved.setId(7);
+        when(chatFileService.savePrepared(prepared)).thenReturn(saved);
+        doThrow(new RuntimeException("metrics down")).when(chatMessageMetricsCollector).recordChatMessage(any());
+        doAnswer(invocation -> {
+            TransactionCallback<?> callback = invocation.getArgument(0);
+            TransactionSynchronizationManager.initSynchronization();
+            try {
+                return callback.doInTransaction(mock(TransactionStatus.class));
+            } catch (RuntimeException e) {
+                for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                    sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+                }
+                throw e;
+            } finally {
+                TransactionSynchronizationManager.clearSynchronization();
+            }
+        }).when(transactionTemplate).execute(any());
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("metrics down");
+
+        ArgumentCaptor<String> quotaKeyCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> reservationCaptor = ArgumentCaptor.forClass(String.class);
+        verify(redisUtils).tryAddQuota(quotaKeyCaptor.capture(), reservationCaptor.capture(),
+                eq(1L), anyLong(), anyLong());
+        String quotaKey = quotaKeyCaptor.getValue();
+        String reservation = reservationCaptor.getValue();
+        assertThat(quotaKey).startsWith("quota:upload:minute:U1");
+        assertThat(reservation).startsWith(quotaKey + ":refund:");
+        verify(redisUtils).refundQuota(quotaKey, reservation, 1L);
+        verify(chatFileService).discard(prepared);
+    }
+
+    // 同一 clientMsgId 被复用到别的联系人时拒绝，不能把旧消息冒充成新发送
+    @Test
+    void clientMsgIdReusedForAnotherContactRejected() {
+        User user = new User();
+        user.setUserId("U1");
+        user.setNickname("u1");
+        UserContextUtils.setUser(user);
+        try {
+            SendMsgReq req = new SendMsgReq();
+            req.setClientMsgId("client-1");
+            req.setContactId("U3");
+            req.setContactType(0);
+            req.setMessageType(MessageTypeEnum.TEXT.getType());
+            req.setMessageContent("hi");
+            ChatMessage existing = new ChatMessage();
+            existing.setMessageId(55L);
+            existing.setContactId("U2");
+            existing.setContactType(0);
+            when(chatMessageMapper.selectByClientMsgId("U1", "client-1")).thenReturn(existing);
+
+            assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                    .isInstanceOf(AppException.class)
+                    .hasMessage("消息标识重复");
+            verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+        } finally {
+            UserContextUtils.removeUser();
+        }
+    }
+
+    // 上传流量超出每分钟配额时消息事务回滚并拒绝，同时清理已落盘的临时文件
+    @Test
+    void fileUploadOverQuotaRejectedAndTempDiscarded() {
+        mockFriendAndSession("U1", "U2");
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.FILE.getType());
+        req.setMessageContent("[文件]");
+        req.setFile(new MockMultipartFile("file", "a.txt", "text/plain", new byte[]{1}));
+        ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
+                "/tmp/a.tmp", "hash", "/tmp", "a.txt", 1L, FileTypeEnum.FILE);
+        when(chatFileService.prepare(any(), any(), any())).thenReturn(prepared);
+        ChatFile saved = new ChatFile();
+        saved.setId(7);
+        when(chatFileService.savePrepared(prepared)).thenReturn(saved);
+        when(redisUtils.tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong())).thenReturn(false);
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("上传内容过多，请稍后再试");
+        verify(chatMessageMapper).insert(any(ChatMessage.class));
+        verify(chatFileService).discard(prepared);
+    }
+
+    // 并发重试：插入撞唯一索引回滚后，重新查询并返回先提交的那条消息
+    @Test
+    void concurrentRetryDuplicateKeyReturnsExistingMessage() {
+        User user = new User();
+        user.setUserId("U1");
+        user.setNickname("u1");
+        UserContextUtils.setUser(user);
+        try {
+            mockFriendAndSession("U1", "U2");
+            doThrow(new DuplicateKeyException("dup")).when(transactionTemplate).execute(any());
+            SendMsgReq req = new SendMsgReq();
+            req.setClientMsgId("client-1");
+            req.setContactId("U2");
+            req.setContactType(0);
+            req.setMessageType(MessageTypeEnum.TEXT.getType());
+            req.setMessageContent("hi");
+            ChatMessage existing = new ChatMessage();
+            existing.setMessageId(55L);
+            existing.setClientMsgId("client-1");
+            existing.setSessionId("s1");
+            existing.setContactId("U2");
+            existing.setContactType(0);
+            existing.setMessageType(MessageTypeEnum.TEXT.getType());
+            existing.setMessageContent("hi");
+            existing.setSendUserId("U1");
+            existing.setSendTime(123L);
+            existing.setStatus(MessageStatusEnum.SENT.getStatus());
+            when(chatMessageMapper.selectByClientMsgId("U1", "client-1")).thenReturn(null, existing);
+
+            ChatMessageRes res = service.sendMessage(req, "U1");
+
+            assertThat(res.getMessageId()).isEqualTo(55L);
+            assertThat(res.getSendUserNickname()).isEqualTo("u1");
+            verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+        } finally {
+            UserContextUtils.removeUser();
+        }
+    }
+
+    // 并发重试撞唯一键时在插入阶段失败，不能多扣上传配额
+    @Test
+    void concurrentFileRetryDoesNotChargeUploadQuota() {
+        User user = new User();
+        user.setUserId("U1");
+        user.setNickname("u1");
+        UserContextUtils.setUser(user);
+        try {
+            mockFriendAndSession("U1", "U2");
+            SendMsgReq req = new SendMsgReq();
+            req.setClientMsgId("file-1");
+            req.setContactId("U2");
+            req.setContactType(0);
+            req.setMessageType(MessageTypeEnum.FILE.getType());
+            req.setMessageContent("[文件]");
+            req.setFile(new MockMultipartFile("file", "a.txt", "text/plain", new byte[]{1}));
+            ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
+                    "/tmp/a.tmp", "hash", "/tmp", "a.txt", 1L, FileTypeEnum.FILE);
+            when(chatFileService.prepare(any(), any(), any())).thenReturn(prepared);
+            ChatFile saved = new ChatFile();
+            saved.setId(7);
+            when(chatFileService.savePrepared(prepared)).thenReturn(saved);
+            when(chatMessageMapper.insert(any(ChatMessage.class))).thenThrow(new DuplicateKeyException("dup"));
+            ChatMessage existing = new ChatMessage();
+            existing.setMessageId(88L);
+            existing.setClientMsgId("file-1");
+            existing.setSessionId("s1");
+            existing.setContactId("U2");
+            existing.setContactType(0);
+            existing.setMessageType(MessageTypeEnum.FILE.getType());
+            existing.setSendUserId("U1");
+            existing.setSendTime(123L);
+            existing.setStatus(MessageStatusEnum.SENT.getStatus());
+            when(chatMessageMapper.selectByClientMsgId("U1", "file-1")).thenReturn(null, existing);
+
+            ChatMessageRes res = service.sendMessage(req, "U1");
+
+            assertThat(res.getMessageId()).isEqualTo(88L);
+            verify(redisUtils, never()).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
+            verify(chatFileService).discard(prepared);
+        } finally {
+            UserContextUtils.removeUser();
+        }
+    }
+
+    // 群聊重试幂等返回时使用发送者在该群的群昵称
+    @Test
+    void retryWithSameClientMsgIdForGroupUsesGroupNickname() {
+        User user = new User();
+        user.setUserId("U1");
+        user.setNickname("u1");
+        UserContextUtils.setUser(user);
+        try {
+            SendMsgReq req = new SendMsgReq();
+            req.setClientMsgId("client-1");
+            req.setContactId("G1");
+            req.setContactType(1);
+            req.setMessageType(MessageTypeEnum.TEXT.getType());
+            req.setMessageContent("hi");
+            ChatMessage existing = new ChatMessage();
+            existing.setMessageId(66L);
+            existing.setClientMsgId("client-1");
+            existing.setSessionId("g1");
+            existing.setContactId("G1");
+            existing.setContactType(1);
+            existing.setMessageType(MessageTypeEnum.TEXT.getType());
+            existing.setMessageContent("hi");
+            existing.setSendUserId("U1");
+            existing.setSendTime(123L);
+            existing.setStatus(MessageStatusEnum.SENT.getStatus());
+            when(chatMessageMapper.selectByClientMsgId("U1", "client-1")).thenReturn(existing);
+            UserContact contact = new UserContact();
+            contact.setGroupNickname("老张");
+            when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(contact);
+
+            ChatMessageRes res = service.sendMessage(req, "U1");
+
+            assertThat(res.getMessageId()).isEqualTo(66L);
+            assertThat(res.getSendUserNickname()).isEqualTo("老张");
+        } finally {
+            UserContextUtils.removeUser();
         }
     }
 }

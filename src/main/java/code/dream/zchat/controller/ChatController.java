@@ -52,12 +52,8 @@ public class ChatController {
             throw new AppException("消息类型无效");
         }
         String currUserId = UserContextUtils.getUser().getUserId();
-        // 用户级发送限流：防止单账号刷消息或反复上传大文件打满存储
-        if (!redisUtils.tryInc("rate:chat:send:" + currUserId, 60, 60)) {
-            throw new AppException("发送过于频繁，请稍后再试");
-        }
-        ChatMessageRes res = chatSessionService.sendMessage(sendMsgReq, currUserId);
-        return Result.success(res);
+        return Result.success(runSendWithRateLimit(currUserId,
+                () -> chatSessionService.sendMessage(sendMsgReq, currUserId)));
     }
 
     @GetMapping("/message/list")
@@ -93,10 +89,26 @@ public class ChatController {
     public Result<ChatMessageRes> share(@Valid @RequestBody ShareMsgReq shareMsgReq) {
         String currUserId = UserContextUtils.getUser().getUserId();
         // 转发同样会插入消息并推送，和直接发送共用一份用户级发送限流
-        if (!redisUtils.tryInc("rate:chat:send:" + currUserId, 60, 60)) {
+        return Result.success(runSendWithRateLimit(currUserId, () -> chatMessageService.share(shareMsgReq)));
+    }
+
+    // 发送/转发共用：不可退还的请求次数闸门 + 可退还的发送配额。
+    // 闸门保证校验失败请求不能靠退款绕过限流；发送配额只统计真正成功的发送。
+    private <T> T runSendWithRateLimit(String userId, java.util.function.Supplier<T> action) {
+        if (!redisUtils.tryInc("rate:chat:attempt:" + userId, 120, 60)) {
             throw new AppException("发送过于频繁，请稍后再试");
         }
-        ChatMessageRes message = chatMessageService.share(shareMsgReq);
-        return Result.success(message);
+        // 按分钟分桶，晚到的失败请求退款只落在旧桶，不会扣掉下一分钟的计数
+        String rateKey = "rate:chat:send:" + userId + ":" + (System.currentTimeMillis() / 60_000);
+        if (!redisUtils.tryInc(rateKey, 60, 60)) {
+            throw new AppException("发送过于频繁，请稍后再试");
+        }
+        try {
+            return action.get();
+        } catch (AppException e) {
+            // 校验失败等未真正发送的请求不占发送配额
+            redisUtils.decr(rateKey);
+            throw e;
+        }
     }
 }

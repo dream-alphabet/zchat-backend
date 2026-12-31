@@ -26,4 +26,7 @@ public class SendMsgReq {
     @Size(max = 1024 * 1024, message = "消息附加数据过大")
     @Schema(description = "消息附加数据, json格式", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private String data;
+    @Size(max = 64, message = "消息标识过长")
+    @Schema(description = "客户端消息幂等ID，发送重试时复用", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    private String clientMsgId;
 }

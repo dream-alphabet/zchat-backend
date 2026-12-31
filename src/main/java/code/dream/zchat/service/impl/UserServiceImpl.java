@@ -167,7 +167,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             throw new AppException("添加类型无效");
         }
         // 校验个性签名长度
-        if (personDesc != null && personDesc.length() > 200) {
+        if (personDesc != null && personDesc.codePointCount(0, personDesc.length()) > 200) {
             throw new AppException("个性签名不能超过200字");
         }
         LambdaUpdateWrapper<User> updateWrapper = new LambdaUpdateWrapper<>();

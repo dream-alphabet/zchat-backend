@@ -25,7 +25,8 @@ public final class MomentsVisibility {
         if (visibleType == null || visibleType == 0) {
             return true;
         }
-        if (visibleType == 1) {
+        // 仅有 2（部分可见）/3（不给谁看）会解析名单，其余（如仅自己）一律不可见
+        if (visibleType != 2 && visibleType != 3) {
             return false;
         }
         boolean inList = false;
@@ -36,13 +37,7 @@ public final class MomentsVisibility {
                 inList = false;
             }
         }
-        if (visibleType == 2) {
-            return inList;
-        }
-        if (visibleType == 3) {
-            return !inList;
-        }
-        return false;
+        return visibleType == 2 ? inList : !inList;
     }
 
     /**

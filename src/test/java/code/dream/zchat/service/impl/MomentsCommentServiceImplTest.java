@@ -139,7 +139,7 @@ class MomentsCommentServiceImplTest {
         child.setStatus(0);
         when(momentsCommentMapper.selectByIdForUpdate(5)).thenReturn(comment);
         when(momentsPostMapper.selectByIdForUpdate(3)).thenReturn(post);
-        when(momentsCommentMapper.selectList(any())).thenReturn(java.util.List.of(child), java.util.List.of());
+        when(momentsCommentMapper.selectList(any())).thenReturn(java.util.List.of(child));
 
         int deleted = service.deleteComment(5, "U1");
 

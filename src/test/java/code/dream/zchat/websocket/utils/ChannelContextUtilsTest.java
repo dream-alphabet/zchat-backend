@@ -44,6 +44,8 @@ class ChannelContextUtilsTest {
     UserContactApplyMapper userContactApplyMapper;
     @Mock
     MomentsPostMapper momentsPostMapper;
+    @Mock
+    code.dream.zchat.mapper.GroupMapper groupMapper;
 
     ChannelContextUtils utils;
 
@@ -51,7 +53,7 @@ class ChannelContextUtilsTest {
     void setUp() {
         when(userContactMapper.getActiveGroupIds(anyString())).thenReturn(List.of());
         utils = new ChannelContextUtils(redisUtils, userMapper, userContactMapper, chatSessionUserMapper,
-                chatMessageMapper, userContactApplyMapper, momentsPostMapper);
+                chatMessageMapper, userContactApplyMapper, momentsPostMapper, groupMapper);
     }
 
     // 新连接替换旧连接后，旧连接关闭时不得删除新连接的心跳
@@ -87,8 +89,8 @@ class ChannelContextUtilsTest {
     void profileUpdateOnlySentToRelatedOnlineUsers() {
         EmbeddedChannel friend = new EmbeddedChannel();
         EmbeddedChannel stranger = new EmbeddedChannel();
-        utils.addChannel(friend, "U2");
-        utils.addChannel(stranger, "U3");
+        utils.addChannel(friend, "U2").join();
+        utils.addChannel(stranger, "U3").join();
         when(userContactMapper.getRelatedUserIds("U1")).thenReturn(List.of("U2"));
 
         utils.broadcastProfileUpdate("U1");
@@ -102,5 +104,47 @@ class ChannelContextUtilsTest {
         assertThat(strangerSent).isNull();
         friend.finishAndReleaseAll();
         stranger.finishAndReleaseAll();
+    }
+
+    // 群解散后迟到的 addToGroup 不能把连接重新加回群推送组
+    @Test
+    void addToGroupAfterDissolveIgnored() {
+        when(userContactMapper.getActiveGroupIds(anyString())).thenReturn(List.of());
+        code.dream.zchat.entity.po.Group dissolved = new code.dream.zchat.entity.po.Group();
+        dissolved.setGroupId("G1");
+        dissolved.setStatus(code.dream.zchat.entity.enums.GroupStatusEnum.DISSOLVE.getStatus());
+        when(groupMapper.selectById("G1")).thenReturn(dissolved);
+        code.dream.zchat.entity.po.Group normalG2 = new code.dream.zchat.entity.po.Group();
+        normalG2.setGroupId("G2");
+        normalG2.setStatus(code.dream.zchat.entity.enums.GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectById("G2")).thenReturn(normalG2);
+
+        EmbeddedChannel channel = new EmbeddedChannel();
+        utils.addChannel(channel, "U1");
+        utils.addToGroup("U1", "G1");
+
+        // 群已解散，不能收到群推送
+        utils.updateGroup("G1", "s1", "name", List.of());
+        Object out = channel.readOutbound();
+        assertThat(out).isNull();
+        channel.finishAndReleaseAll();
+    }
+
+    // 没有活动连接时调用 removeFromGroup 也不能崩（历史连接已断开后再清理群记录）
+    @Test
+    void removeFromGroupWithoutActiveChannelDoesNotThrow() {
+        code.dream.zchat.entity.po.Group normalG2 = new code.dream.zchat.entity.po.Group();
+        normalG2.setGroupId("G2");
+        normalG2.setStatus(code.dream.zchat.entity.enums.GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectById("G2")).thenReturn(normalG2);
+        EmbeddedChannel channel = new EmbeddedChannel();
+        utils.addChannel(channel, "U1");
+        utils.addToGroup("U1", "G2");
+
+        utils.removeChannel(channel);
+        utils.removeFromGroup("U1", "G2");
+        utils.removeFromGroup("U1", "G2");
+
+        channel.finishAndReleaseAll();
     }
 }

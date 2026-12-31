@@ -3,7 +3,9 @@ package code.dream.zchat.websocket.utils;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.enums.CallStatusEnum;
+import code.dream.zchat.entity.enums.GroupStatusEnum;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
+import code.dream.zchat.entity.po.Group;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.chat.ChatSessionRes;
@@ -78,6 +80,7 @@ public class ChannelContextUtils {
     private final ChatMessageMapper chatMessageMapper;
     private final UserContactApplyMapper userContactApplyMapper;
     private final MomentsPostMapper momentsPostMapper;
+    private final GroupMapper groupMapper;
 
     /**
      * 将用户连接加入上下文
@@ -89,7 +92,7 @@ public class ChannelContextUtils {
         return USER_LOCKS[(userId.hashCode() & 0x7fffffff) % LOCK_STRIPES];
     }
 
-    public void addChannel(Channel channel, String userId) {
+    public java.util.concurrent.CompletableFuture<Void> addChannel(Channel channel, String userId) {
         // 设置连接的用户id
         channel.attr(USER_ID).set(userId);
         // 将用户id与channel的映射关系存入map中（同一用户重连时关闭旧连接，避免旧连接关闭时误删新连接）
@@ -102,10 +105,11 @@ public class ChannelContextUtils {
         }
         // 群加载、最后登录时间、未读统计涉及多次 DB/Redis 查询，异步执行
         try {
-            INIT_EXECUTOR.execute(() -> initChannel(userId, channel));
+            return java.util.concurrent.CompletableFuture.runAsync(() -> initChannel(userId, channel), INIT_EXECUTOR);
         } catch (java.util.concurrent.RejectedExecutionException e) {
             log.warn("WebSocket 初始化队列已满，关闭本次连接等待客户端重连, userId: {}", userId);
             channel.close();
+            return java.util.concurrent.CompletableFuture.completedFuture(null);
         }
     }
 
@@ -142,8 +146,9 @@ public class ChannelContextUtils {
             if (!isCurrentChannel(userId, channel)) {
                 return;
             }
+            // getActiveGroupIds 已过滤解散群，这里直接按有效群加入，不再逐个查库
             for (String groupId : groupIds) {
-                addToGroup(userId, groupId);
+                addToGroup(userId, groupId, true);
             }
             if (!isCurrentChannel(userId, channel)) {
                 return;
@@ -203,10 +208,22 @@ public class ChannelContextUtils {
      * @param groupId 群聊id
      */
     public void addToGroup(String userId, String groupId) {
+        addToGroup(userId, groupId, false);
+    }
+
+    // groupVerified=true 时调用方已确认群仍正常，跳过状态查询（initChannel 里批量加群复用）
+    private void addToGroup(String userId, String groupId, boolean groupVerified) {
         synchronized (userLock(userId)) {
             Channel channel = USER_CHANNELS.get(userId);
             if (channel == null || !channel.isActive()) {
                 return;
+            }
+            // 群解散后迟到的异步初始化/加群回调不能再把 channel 加回推送组
+            if (!groupVerified) {
+                Group group = groupMapper.selectById(groupId);
+                if (group == null || !GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+                    return;
+                }
             }
             // 在同一 key 的原子 compute 内创建组并添加 channel，避免与空组清理并发互删
             GROUP_CHANNELS.compute(groupId, (k, existing) -> {
@@ -226,17 +243,20 @@ public class ChannelContextUtils {
      */
     public void removeFromGroup(String userId, String groupId) {
         synchronized (userLock(userId)) {
+            // 不依赖 USER_CHANNELS 是否存在：连接已关闭时也要把残留的群记录摘掉
             Channel channel = USER_CHANNELS.get(userId);
-            if (channel == null) {
-                return;
+            if (channel != null) {
+                GROUP_CHANNELS.computeIfPresent(groupId, (k, channelGroup) -> {
+                    channelGroup.remove(channel);
+                    return channelGroup.isEmpty() ? null : channelGroup;
+                });
             }
-            GROUP_CHANNELS.computeIfPresent(groupId, (k, channelGroup) -> {
-                channelGroup.remove(channel);
-                return channelGroup.isEmpty() ? null : channelGroup;
-            });
             java.util.Set<String> groups = CHANNEL_GROUPS.get(userId);
             if (groups != null) {
                 groups.remove(groupId);
+                if (groups.isEmpty()) {
+                    CHANNEL_GROUPS.remove(userId, groups);
+                }
             }
         }
     }

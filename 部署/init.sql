@@ -55,12 +55,14 @@ CREATE TABLE IF NOT EXISTS `chat_message` (
   `file_size` bigint DEFAULT NULL COMMENT '文件大小',
   `status` tinyint(1) NOT NULL COMMENT '状态 0:正在发送 1:已发送 2:已撤回',
   `data` json DEFAULT NULL COMMENT '消息附加数据，某些消息类型可能有附加数据，json格式',
+  `client_msg_id` varchar(64) DEFAULT NULL COMMENT '客户端消息幂等ID，发送重试去重',
   PRIMARY KEY (`message_id`) USING BTREE,
   KEY `idx_session_id` (`session_id`) USING BTREE,
   KEY `idx_session_message` (`session_id`,`message_id`) USING BTREE,
   KEY `send_time` (`send_time`),
   KEY `idx_file_id` (`file_id`),
   KEY `idx_contact_send_time` (`contact_id`,`send_time`),
+  UNIQUE KEY `uk_sender_client_msg` (`send_user_id`,`client_msg_id`),
   FULLTEXT KEY `idx_ft_message_content` (`message_content`) /*!50100 WITH PARSER `ngram` */ ,
   FULLTEXT KEY `idx_ft_file_name` (`file_name`) /*!50100 WITH PARSER `ngram` */ 
 ) ENGINE=InnoDB AUTO_INCREMENT=50 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=DYNAMIC COMMENT='聊天消息表';

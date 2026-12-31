@@ -29,7 +29,9 @@ import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.service.ChatFileService;
 import code.dream.zchat.service.IMomentsPostService;
 import code.dream.zchat.utils.FileTools;
+import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
+import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -47,6 +49,9 @@ import java.util.stream.Collectors;
 
 import static code.dream.zchat.constants.Constants.MOMENTS_BACKGROUND_FOLDER;
 import static code.dream.zchat.constants.Constants.MOMENTS_FOLDER;
+import static code.dream.zchat.constants.Constants.UPLOAD_QUOTA_BYTES_PER_MINUTE;
+import static code.dream.zchat.constants.Constants.UPLOAD_QUOTA_KEY_PREFIX;
+import static code.dream.zchat.constants.Constants.UPLOAD_QUOTA_WINDOW_SECONDS;
 
 /**
  * <p>
@@ -68,6 +73,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
     private final AppConfigProperties appConfigProperties;
     private final ChannelContextUtils channelContextUtils;
     private final TransactionTemplate transactionTemplate;
+    private final RedisUtils redisUtils;
 
     // 时间线每条动态最多返回的点赞/评论数，超出部分不随列表一次性下发
     private static final int TIMELINE_LIKE_LIMIT = 200;
@@ -88,32 +94,52 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         // 可见用户校验先于图片落盘，非法请求不写临时文件
         Integer visibleType = req.getVisibleType() == null ? 0 : req.getVisibleType();
         String visibleUsers = resolveVisibleUsers(req, visibleType, userId);
+        // 先完成全部文件校验再扣上传配额，避免被拒绝的请求吃掉额度；校验得到的类型直接复用到落盘
+        record ValidatedFile(MultipartFile file, FileTypeEnum fileType) {
+        }
+        List<ValidatedFile> validatedFiles = new ArrayList<>();
+        long uploadBytes = 0;
+        if (files != null) {
+            for (MultipartFile file : files) {
+                if (file == null || file.isEmpty()) {
+                    throw new AppException("文件为空");
+                }
+                if (file.getOriginalFilename() == null) {
+                    throw new AppException("文件名为空");
+                }
+                String filename = FileTools.sanitizeFileName(file.getOriginalFilename(), 200);
+                FileTypeEnum fileType = FileTypeEnum.getByExt(filename);
+                if (fileType == FileTypeEnum.FILE) {
+                    throw new AppException("不支持的文件类型");
+                }
+                // 客户端目前只支持发布图片；视频入口补齐前先在后端拒绝，避免出现半成品数据
+                if (fileType == FileTypeEnum.VIDEO) {
+                    throw new AppException("暂不支持发布视频");
+                }
+                FileTools.validateFileSize(fileType, file.getSize());
+                validatedFiles.add(new ValidatedFile(file, fileType));
+                uploadBytes += file.getSize();
+            }
+        }
         // 大文件在事务外落临时文件并算哈希，避免磁盘 IO 占用数据库连接
         List<ChatFileService.PreparedFile> preparedFiles = new ArrayList<>();
         try {
-            if (files != null && !files.isEmpty()) {
-                for (MultipartFile file : files) {
-                    if (file == null || file.isEmpty()) {
-                        throw new AppException("文件为空");
-                    }
-                    if (file.getOriginalFilename() == null) {
-                        throw new AppException("文件名为空");
-                    }
-                    String filename = FileTools.sanitizeFileName(file.getOriginalFilename(), 200);
-                    FileTypeEnum fileType = FileTypeEnum.getByExt(filename);
-                    if (fileType == FileTypeEnum.FILE) {
-                        throw new AppException("不支持的文件类型");
-                    }
-                    // 客户端目前只支持发布图片；视频入口补齐前先在后端拒绝，避免出现半成品数据
-                    if (fileType == FileTypeEnum.VIDEO) {
-                        throw new AppException("暂不支持发布视频");
-                    }
-                    FileTools.validateFileSize(fileType, file.getSize());
-                    preparedFiles.add(chatFileService.prepare(file, fileType, MOMENTS_FOLDER));
-                }
+            for (ValidatedFile validatedFile : validatedFiles) {
+                preparedFiles.add(chatFileService.prepare(validatedFile.file(), validatedFile.fileType(),
+                        MOMENTS_FOLDER));
             }
-            return transactionTemplate.execute(status ->
-                    doPublish(userId, content, visibleType, visibleUsers, preparedFiles));
+            // 全部文件 prepare 成功后再在事务内扣配额；事务回滚时退回，提交成功不退
+            long quotaBytes = uploadBytes;
+            return transactionTemplate.execute(status -> {
+                String quotaKey = UPLOAD_QUOTA_KEY_PREFIX + userId;
+                String quotaReservation = quotaKey + ":refund:" + java.util.UUID.randomUUID();
+                if (!redisUtils.tryAddQuota(quotaKey, quotaReservation, quotaBytes,
+                        UPLOAD_QUOTA_BYTES_PER_MINUTE, UPLOAD_QUOTA_WINDOW_SECONDS)) {
+                    throw new AppException("上传内容过多，请稍后再试");
+                }
+                TransactionUtils.onRollback(() -> redisUtils.refundQuota(quotaKey, quotaReservation, quotaBytes));
+                return doPublish(userId, content, visibleType, visibleUsers, preparedFiles);
+            });
         } finally {
             for (ChatFileService.PreparedFile preparedFile : preparedFiles) {
                 chatFileService.discard(preparedFile);
@@ -223,8 +249,8 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
     private PageRes<MomentsTimelineRes> buildPageRes(List<MomentsTimelineRes> postList, long total, int pageSize) {
         PageRes<MomentsTimelineRes> res = new PageRes<>();
         res.setList(postList);
-        res.setTotal((int) total);
-        res.setPages((int) ((total + pageSize - 1) / pageSize));
+        res.setTotal(total);
+        res.setPages((total + pageSize - 1) / pageSize);
         return res;
     }
 
@@ -290,12 +316,6 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         ).stream().collect(Collectors.groupingBy(MomentsMedia::getPostId));
         List<MomentsLike> allLikes = momentsLikeMapper.selectTimelineLikes(postIds, TIMELINE_LIKE_LIMIT);
         List<MomentsComment> allComments = momentsCommentMapper.selectTimelineComments(postIds, TIMELINE_COMMENT_LIMIT);
-        if (allLikes == null) {
-            allLikes = List.of();
-        }
-        if (allComments == null) {
-            allComments = List.of();
-        }
         Map<Integer, List<MomentsLike>> likesByPost = allLikes.stream()
                 .collect(Collectors.groupingBy(MomentsLike::getPostId));
         Map<Integer, List<MomentsComment>> commentsByPost = allComments.stream()

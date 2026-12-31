@@ -13,6 +13,7 @@ import code.dream.zchat.entity.req.chat.GetMsgListReq;
 import code.dream.zchat.entity.req.chat.ShareMsgReq;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
+import code.dream.zchat.service.ai.IAiRobotService;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import org.junit.jupiter.api.AfterEach;
@@ -21,11 +22,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -45,6 +49,8 @@ class ChatMessageServiceImplTest {
     ChatMessageMetricsCollector chatMessageMetricsCollector;
     @Mock
     GroupMapper groupMapper;
+    @Mock
+    ObjectProvider<IAiRobotService> aiRobotServiceProvider;
 
     ChatMessageServiceImpl service;
 
@@ -59,7 +65,8 @@ class ChatMessageServiceImplTest {
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant,
                 code.dream.zchat.entity.po.ChatSession.class);
         service = new ChatMessageServiceImpl(chatMessageMapper, userContactMapper, chatSessionUserMapper,
-                chatSessionMapper, channelContextUtils, chatMessageMetricsCollector, groupMapper);
+                chatSessionMapper, channelContextUtils, chatMessageMetricsCollector, groupMapper,
+                aiRobotServiceProvider);
         ReflectionTestUtils.setField(service, "baseMapper", chatMessageMapper);
         User user = new User();
         user.setUserId("U1");
@@ -245,6 +252,13 @@ class ChatMessageServiceImplTest {
         sourceGroup.setStatus(1);
         sourceGroup.setCreateTime(5000L);
         when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(sourceGroup);
+        // 单聊转发会校验接收方一侧也是好友
+        UserContact reverse = new UserContact();
+        reverse.setUserId("U2");
+        reverse.setContactId("U1");
+        reverse.setContactType(0);
+        reverse.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(reverse);
 
         ShareMsgReq req = req("U2", 0);
         assertThatThrownBy(() -> service.share(req))
@@ -267,6 +281,12 @@ class ChatMessageServiceImplTest {
         target.setContactType(0);
         target.setStatus(1);
         when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(target);
+        UserContact reverse = new UserContact();
+        reverse.setUserId("U2");
+        reverse.setContactId("U1");
+        reverse.setContactType(0);
+        reverse.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(reverse);
         ChatSessionUser cleared = new ChatSessionUser();
         cleared.setSessionId("s0");
         cleared.setClearTime(1000L);
@@ -348,5 +368,126 @@ class ChatMessageServiceImplTest {
                         com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
         verify(chatSessionMapper).update(captor.capture());
         assertThat(captor.getValue().getParamNameValuePairs().values()).contains("u1: hi");
+    }
+
+    // 转发是独立消息，不能把原消息的客户端幂等ID带进新行（否则撞唯一索引）
+    @Test
+    void shareClearsSourceClientMsgId() {
+        UserContact targetContact = new UserContact();
+        targetContact.setUserId("U1");
+        targetContact.setContactId("G1");
+        targetContact.setContactType(1);
+        targetContact.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(targetContact);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupName("测试群");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectById("G1")).thenReturn(group);
+        ChatSessionUser sourceSession = new ChatSessionUser();
+        sourceSession.setSessionId("s0");
+        ChatSessionUser targetSession = new ChatSessionUser();
+        targetSession.setSessionId("g1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sourceSession, targetSession);
+        ChatMessage source = sentMessage();
+        source.setClientMsgId("x");
+        when(chatMessageMapper.selectById(1L)).thenReturn(source);
+        when(chatMessageMapper.insert(any(ChatMessage.class))).thenAnswer(invocation -> {
+            ChatMessage inserted = invocation.getArgument(0);
+            inserted.setMessageId(99L);
+            return 1;
+        });
+
+        service.share(req("G1", 1));
+
+        org.mockito.ArgumentCaptor<ChatMessage> captor =
+                org.mockito.ArgumentCaptor.forClass(ChatMessage.class);
+        verify(chatMessageMapper).insert(captor.capture());
+        assertThat(captor.getValue().getClientMsgId()).isNull();
+        assertThat(captor.getValue().getMessageId()).isEqualTo(99L);
+    }
+
+    // 单聊转发也要校验接收方一侧仍是好友，单删/状态不一致时不能转发
+    @Test
+    void shareAfterSingleSideDeleteRejected() {
+        when(chatMessageMapper.selectById(1L)).thenReturn(sentMessage());
+        UserContact target = new UserContact();
+        target.setUserId("U1");
+        target.setContactId("U2");
+        target.setContactType(0);
+        target.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(target);
+        UserContact reverse = new UserContact();
+        reverse.setUserId("U2");
+        reverse.setContactId("U1");
+        reverse.setContactType(0);
+        reverse.setStatus(3);
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(reverse);
+
+        assertThatThrownBy(() -> service.share(req("U2", 0)))
+                .isInstanceOf(AppException.class)
+                .hasMessage("您与对方不是好友关系");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 转发文本给机器人同样要触发 AI 回复
+    @Test
+    void shareToRobotTriggersAiReply() {
+        ChatMessage source = sentMessage();
+        source.setContactId("U9");
+        source.setContactType(0);
+        when(chatMessageMapper.selectById(1L)).thenReturn(source);
+        UserContact target = new UserContact();
+        target.setUserId("U1");
+        target.setContactId("URobot");
+        target.setContactType(0);
+        target.setStatus(1);
+        UserContact reverse = new UserContact();
+        reverse.setUserId("URobot");
+        reverse.setContactId("U1");
+        reverse.setContactType(0);
+        reverse.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "URobot")).thenReturn(target);
+        when(userContactMapper.findByUserIdAndContactId("URobot", "U1")).thenReturn(reverse);
+        ChatSessionUser sourceSession = new ChatSessionUser();
+        sourceSession.setSessionId("s0");
+        ChatSessionUser targetSession = new ChatSessionUser();
+        targetSession.setSessionId("robotSession");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sourceSession, targetSession);
+        IAiRobotService aiRobotService = mock(IAiRobotService.class);
+        when(aiRobotServiceProvider.getIfAvailable()).thenReturn(aiRobotService);
+        when(chatMessageMapper.insert(any(ChatMessage.class))).thenAnswer(invocation -> {
+            ChatMessage inserted = invocation.getArgument(0);
+            inserted.setMessageId(99L);
+            return 1;
+        });
+
+        code.dream.zchat.entity.res.chat.ChatMessageRes res = service.share(req("URobot", 0));
+
+        assertThat(res.getMessageId()).isEqualTo(99L);
+        verify(aiRobotService).triggerReply(eq("robotSession"), eq("U1"), eq(MessageTypeEnum.TEXT.getType()),
+                isNull(), eq("hi"), isNull(), isNull());
+        verify(channelContextUtils).sendChatMessage(any(code.dream.zchat.entity.res.chat.ChatMessageRes.class));
+    }
+
+    // 搜索定位页码边界：pageSize=15 时，目标消息上方 0/15/30 条分别落在第 1/2/3 页
+    @Test
+    void msgPageNumBoundaries() {
+        ChatMessage message = new ChatMessage();
+        message.setMessageId(100L);
+        message.setSessionId("s1");
+        message.setContactType(0);
+        message.setSendTime(2000L);
+        ChatSessionUser sessionUser = new ChatSessionUser();
+        sessionUser.setSessionId("s1");
+        sessionUser.setClearTime(0L);
+        when(chatMessageMapper.selectById(100L)).thenReturn(message);
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
+        when(chatMessageMapper.countMsgAboveSince("s1", 100L, null)).thenReturn(0, 15, 30);
+
+        assertThat(service.getMsgPageNum(100L, 15)).isEqualTo(1);
+        assertThat(service.getMsgPageNum(100L, 15)).isEqualTo(2);
+        assertThat(service.getMsgPageNum(100L, 15)).isEqualTo(3);
+        verify(chatMessageMapper, times(3)).countMsgAboveSince("s1", 100L, null);
     }
 }

@@ -115,11 +115,22 @@ public class RedisUtils {
             return;
         }
         if (tokenTtlCheckedAt.size() > 10000) {
-            // 每次只清一小批过期项，避免一次全表扫描造成尖刺
+            // 每次只清一小批过期项，避免一次全表扫描造成尖刺；清不动说明全是活跃 token，淘汰最久未检查的 1000 条
             tokenTtlCheckedAt.entrySet().stream()
                     .filter(e -> now - e.getValue() >= TOKEN_TTL_CHECK_INTERVAL_MS)
                     .limit(100)
                     .forEach(e -> tokenTtlCheckedAt.remove(e.getKey(), e.getValue()));
+            if (tokenTtlCheckedAt.size() > 10000) {
+                java.util.List<java.util.Map.Entry<String, Long>> entries =
+                        new java.util.ArrayList<>(tokenTtlCheckedAt.entrySet());
+                entries.sort(java.util.Comparator.comparingLong(java.util.Map.Entry::getValue));
+                // 一次性淘汰到约 9000 条，留出滞回空间，避免之后每新增 1 个 token 就再全量排序
+                int removeCount = Math.min(1000, entries.size() - 9000);
+                for (int i = 0; i < removeCount; i++) {
+                    java.util.Map.Entry<String, Long> entry = entries.get(i);
+                    tokenTtlCheckedAt.remove(entry.getKey(), entry.getValue());
+                }
+            }
         }
         tokenTtlCheckedAt.put(token, now);
         redisTemplate.execute(REFRESH_TOKEN_TTL_IF_EXISTS_SCRIPT,
@@ -278,5 +289,49 @@ public class RedisUtils {
      */
     public void decr(String key) {
         redisTemplate.execute(DECR_IF_EXISTS_SCRIPT, java.util.List.of(key));
+    }
+
+    /**
+     * 按用户扣配额，并为本次扣费写入一个与当前窗口同 TTL 的预留 key；
+     * 回滚必须同时匹配预留 key，旧窗口的退款不会扣到新窗口的额度
+     */
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> TRY_ADD_QUOTA_RESERVED_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "local c = redis.call('incrby', KEYS[1], ARGV[1]); "
+                            + "if c == tonumber(ARGV[1]) then redis.call('expire', KEYS[1], ARGV[2]) end; "
+                            + "if c > tonumber(ARGV[3]) then redis.call('decrby', KEYS[1], ARGV[1]); return 0 end; "
+                            + "local ttl = redis.call('pttl', KEYS[1]); "
+                            + "if ttl < 0 then redis.call('expire', KEYS[1], ARGV[2]); ttl = tonumber(ARGV[2]) * 1000 end; "
+                            + "if ttl > 0 then redis.call('set', KEYS[2], '1', 'PX', ttl) end; "
+                            + "return 1", Long.class);
+
+    public boolean tryAddQuota(String key, String reservationKey, long bytes,
+                               long limitBytes, long expireSeconds) {
+        if (bytes <= 0) {
+            return true;
+        }
+        Long added = redisTemplate.execute(TRY_ADD_QUOTA_RESERVED_SCRIPT,
+                java.util.List.of(key, reservationKey),
+                String.valueOf(bytes), String.valueOf(expireSeconds), String.valueOf(limitBytes));
+        return added != null && added > 0;
+    }
+
+    /**
+     * 退回配额（原子）：只有预留 key 仍存在才递减，减到 0 删除配额 key，保留原 TTL
+     */
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> REFUND_QUOTA_RESERVED_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "if redis.call('exists', KEYS[1]) == 1 and redis.call('exists', KEYS[2]) == 1 then "
+                            + "redis.call('del', KEYS[2]); "
+                            + "local v = redis.call('decrby', KEYS[1], ARGV[1]); "
+                            + "if v <= 0 then redis.call('del', KEYS[1]); return 0 end; "
+                            + "return v end; return 0", Long.class);
+
+    public void refundQuota(String key, String reservationKey, long bytes) {
+        if (bytes <= 0) {
+            return;
+        }
+        redisTemplate.execute(REFUND_QUOTA_RESERVED_SCRIPT,
+                java.util.List.of(key, reservationKey), String.valueOf(bytes));
     }
 }

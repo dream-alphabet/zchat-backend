@@ -39,13 +39,18 @@ public class MomentsController {
     private final IMomentsCommentService momentsCommentService;
     private final RedisUtils redisUtils;
 
+    // 朋友圈各接口的用户级限流（每分钟），避免重复写 tryInc 与错误文案
+    private void checkRateLimit(String action, String userId, int limit, String message) {
+        if (!redisUtils.tryInc("rate:moments:" + action + ":" + userId, limit, 60)) {
+            throw new AppException(message);
+        }
+    }
+
     @PostMapping(value = "/publish", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "发布朋友圈动态")
     public Result<MomentsPostRes> publish(@Valid PublishMomentsReq req) {
         String userId = UserContextUtils.getUser().getUserId();
-        if (!redisUtils.tryInc("rate:moments:publish:" + userId, 10, 60)) {
-            throw new AppException("发布过于频繁，请稍后再试");
-        }
+        checkRateLimit("publish", userId, 10, "发布过于频繁，请稍后再试");
         return Result.success(momentsPostService.publish(req));
     }
 
@@ -53,9 +58,7 @@ public class MomentsController {
     @Operation(summary = "更新朋友圈背景")
     public Result<String> updateBackground(@Valid UpdateBackgroundReq req) {
         String userId = UserContextUtils.getUser().getUserId();
-        if (!redisUtils.tryInc("rate:moments:background:" + userId, 10, 60)) {
-            throw new AppException("操作过于频繁，请稍后再试");
-        }
+        checkRateLimit("background", userId, 10, "操作过于频繁，请稍后再试");
         momentsPostService.updateBackground(req);
         return Result.success("success");
     }
@@ -82,9 +85,7 @@ public class MomentsController {
     public Result<Boolean> toggleLike(
             @Parameter(description = "动态ID") @PathVariable("postId") Integer postId) {
         String userId = UserContextUtils.getUser().getUserId();
-        if (!redisUtils.tryInc("rate:moments:like:" + userId, 60, 60)) {
-            throw new AppException("操作过于频繁，请稍后再试");
-        }
+        checkRateLimit("like", userId, 60, "操作过于频繁，请稍后再试");
         return Result.success(momentsLikeService.toggleLike(postId, userId));
     }
 
@@ -95,6 +96,7 @@ public class MomentsController {
             @Parameter(description = "页码", example = "1") @RequestParam(defaultValue = "1") @Min(1) int page,
             @Parameter(description = "每页条数", example = "50") @RequestParam(defaultValue = "50") @Min(1) @Max(200) int pageSize) {
         String userId = UserContextUtils.getUser().getUserId();
+        checkRateLimit("comments", userId, 60, "操作过于频繁，请稍后再试");
         return Result.success(momentsCommentService.getCommentList(postId, userId, page, pageSize));
     }
 
@@ -104,9 +106,7 @@ public class MomentsController {
             @Parameter(description = "动态ID") @PathVariable("postId") Integer postId,
             @RequestBody @Valid AddCommentReq req) {
         String userId = UserContextUtils.getUser().getUserId();
-        if (!redisUtils.tryInc("rate:moments:comment:" + userId, 30, 60)) {
-            throw new AppException("评论过于频繁，请稍后再试");
-        }
+        checkRateLimit("comment", userId, 30, "评论过于频繁，请稍后再试");
         MomentsCommentRes comment = momentsCommentService.addComment(postId, userId, req);
         return Result.success(comment);
     }

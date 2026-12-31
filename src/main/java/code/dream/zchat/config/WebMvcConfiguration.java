@@ -18,6 +18,17 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class WebMvcConfiguration implements WebMvcConfigurer {
     private final AuthInterceptor authInterceptor;
     private final ApiMetricsInterceptor apiMetricsInterceptor;
+    // 两个拦截器共用同一份排除路径（接口文档与错误页）
+    private static final String[] EXCLUDED_PATHS = {
+            "/error",
+            "/favicon.ico",
+            "/v2/**",
+            "/v3/**",
+            "/swagger-resources/**",
+            "/swagger-ui.html",
+            "/webjars/**",
+            "/doc.html"
+    };
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
@@ -26,30 +37,12 @@ public class WebMvcConfiguration implements WebMvcConfigurer {
         registry.addInterceptor(apiMetricsInterceptor)
                 .addPathPatterns("/**")  // 默认拦截所有请求
                 // 排除接口文档地址
-                .excludePathPatterns(
-                        "/error",
-                        "/favicon.ico",
-                        "/v2/**",
-                        "/v3/**",
-                        "/swagger-resources/**",
-                        "/swagger-ui.html",
-                        "/webjars/**",
-                        "/doc.html"
-                );
+                .excludePathPatterns(EXCLUDED_PATHS);
         // 添加鉴权拦截器
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/**")  // 默认拦截所有请求
                 // 排除接口文档地址
-                .excludePathPatterns(
-                        "/error",
-                        "/favicon.ico",
-                        "/v2/**",
-                        "/v3/**",
-                        "/swagger-resources/**",
-                        "/swagger-ui.html",
-                        "/webjars/**",
-                        "/doc.html"
-                );
+                .excludePathPatterns(EXCLUDED_PATHS);
     }
 
     @Override

@@ -38,8 +38,16 @@ public class ContactController {
 
     // 按用户限制查询频率，防止批量枚举邮箱/昵称
     private void checkQueryRateLimit() {
+        checkRateLimit("", 60);
+    }
+
+    // 通用用户级限流：action 为空时沿用原 rate:contact:{userId} key
+    private void checkRateLimit(String action, int limit) {
         String userId = UserContextUtils.getUser().getUserId();
-        if (!redisUtils.tryInc("rate:contact:" + userId, 60, 60)) {
+        String key = action.isEmpty()
+                ? "rate:contact:" + userId
+                : "rate:contact:" + action + ":" + userId;
+        if (!redisUtils.tryInc(key, limit, 60)) {
             throw new AppException("操作过于频繁，请稍后再试");
         }
     }
@@ -63,10 +71,7 @@ public class ContactController {
     @PostMapping("/sendApply")
     @Operation(summary = "发送添加朋友申请(用户/群聊)")
     public Result<Integer> sendApply(@Valid @RequestBody SendApplyReq sendApplyReq) {
-        String userId = UserContextUtils.getUser().getUserId();
-        if (!redisUtils.tryInc("rate:contact:apply:" + userId, 20, 60)) {
-            throw new AppException("操作过于频繁，请稍后再试");
-        }
+        checkRateLimit("apply", 20);
         Integer joinType = userContactService.sendApply(sendApplyReq);
         return Result.success(joinType);
     }

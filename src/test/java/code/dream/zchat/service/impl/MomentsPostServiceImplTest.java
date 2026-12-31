@@ -13,11 +13,13 @@ import code.dream.zchat.entity.res.moments.MomentsPostCountRes;
 import code.dream.zchat.entity.res.moments.MomentsTimelineRes;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.ChatFileService;
+import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockMultipartFile;
@@ -34,6 +36,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -59,6 +63,8 @@ class MomentsPostServiceImplTest {
     code.dream.zchat.websocket.utils.ChannelContextUtils channelContextUtils;
     @Mock
     TransactionTemplate transactionTemplate;
+    @Mock
+    RedisUtils redisUtils;
 
     MomentsPostServiceImpl service;
 
@@ -72,9 +78,10 @@ class MomentsPostServiceImplTest {
             TransactionCallback<?> callback = invocation.getArgument(0);
             return callback.doInTransaction(mock(TransactionStatus.class));
         });
+        lenient().when(redisUtils.tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong())).thenReturn(true);
         service = new MomentsPostServiceImpl(chatFileService, momentsMediaMapper, momentsLikeMapper,
                 momentsCommentMapper, userMapper, userContactMapper, appConfigProperties, channelContextUtils,
-                transactionTemplate);
+                transactionTemplate, redisUtils);
         ReflectionTestUtils.setField(service, "baseMapper", momentsPostMapper);
         User user = new User();
         user.setUserId("U1");
@@ -93,6 +100,97 @@ class MomentsPostServiceImplTest {
                 .isInstanceOf(AppException.class)
                 .hasMessage("内容不能为空");
         verify(momentsPostMapper, never()).insert(any(MomentsPost.class));
+    }
+
+    // 图片上传流量超出每分钟配额时拒绝发布，并清理已准备的临时文件
+    @Test
+    void publishOverUploadQuotaRejected() {
+        PublishMomentsReq req = new PublishMomentsReq();
+        req.setContent("带图");
+        req.setFiles(List.of(new MockMultipartFile("files", "a.jpg", "image/jpeg", new byte[]{1})));
+        ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
+                "/tmp/a.tmp", "hash", "/tmp", "a.jpg", 1L,
+                code.dream.zchat.entity.enums.FileTypeEnum.IMAGE);
+        when(chatFileService.prepare(any(), any(), any())).thenReturn(prepared);
+        when(redisUtils.tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong())).thenReturn(false);
+
+        assertThatThrownBy(() -> service.publish(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("上传内容过多，请稍后再试");
+        verify(chatFileService).discard(prepared);
+        verify(momentsPostMapper, never()).insert(any(MomentsPost.class));
+    }
+
+    // 文件 prepare 失败时不扣上传配额
+    @Test
+    void publishPrepareFailureDoesNotChargeUploadQuota() {
+        PublishMomentsReq req = new PublishMomentsReq();
+        req.setContent("带图");
+        req.setFiles(List.of(new MockMultipartFile("files", "a.jpg", "image/jpeg", new byte[]{1})));
+        when(chatFileService.prepare(any(), any(), any())).thenThrow(new AppException("文件保存失败"));
+
+        assertThatThrownBy(() -> service.publish(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("文件保存失败");
+        verify(redisUtils, never()).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
+        verify(momentsPostMapper, never()).insert(any(MomentsPost.class));
+    }
+
+    // 事务回滚时退回本次朋友圈上传配额
+    @Test
+    void publishRollbackRefundsUploadQuota() {
+        PublishMomentsReq req = new PublishMomentsReq();
+        req.setContent("带图");
+        req.setFiles(List.of(new MockMultipartFile("files", "a.jpg", "image/jpeg", new byte[]{1})));
+        ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
+                "/tmp/a.tmp", "hash", "/tmp", "a.jpg", 1L,
+                code.dream.zchat.entity.enums.FileTypeEnum.IMAGE);
+        when(chatFileService.prepare(any(), any(), any())).thenReturn(prepared);
+        when(momentsPostMapper.insert(any(MomentsPost.class))).thenThrow(new RuntimeException("db down"));
+        doAnswer(invocation -> {
+            TransactionCallback<?> callback = invocation.getArgument(0);
+            org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+            try {
+                return callback.doInTransaction(mock(TransactionStatus.class));
+            } catch (RuntimeException e) {
+                for (org.springframework.transaction.support.TransactionSynchronization sync :
+                        org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()) {
+                    sync.afterCompletion(org.springframework.transaction.support.TransactionSynchronization.STATUS_ROLLED_BACK);
+                }
+                throw e;
+            } finally {
+                org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+            }
+        }).when(transactionTemplate).execute(any());
+
+        assertThatThrownBy(() -> service.publish(req))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("db down");
+
+        ArgumentCaptor<String> quotaKeyCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> reservationCaptor = ArgumentCaptor.forClass(String.class);
+        verify(redisUtils).tryAddQuota(quotaKeyCaptor.capture(), reservationCaptor.capture(),
+                eq(1L), anyLong(), anyLong());
+        String quotaKey = quotaKeyCaptor.getValue();
+        String reservation = reservationCaptor.getValue();
+        assertThat(quotaKey).startsWith("quota:upload:minute:U1");
+        assertThat(reservation).startsWith(quotaKey + ":refund:");
+        verify(redisUtils).refundQuota(quotaKey, reservation, 1L);
+        verify(chatFileService).discard(prepared);
+    }
+
+    // 非法文件类型在扣配额之前被拒绝，不消耗上传额度
+    @Test
+    void invalidFileTypeDoesNotConsumeUploadQuota() {
+        PublishMomentsReq req = new PublishMomentsReq();
+        req.setContent("x");
+        req.setFiles(List.of(new MockMultipartFile("files", "a.txt", "text/plain", new byte[]{1})));
+
+        assertThatThrownBy(() -> service.publish(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("不支持的文件类型");
+        verify(redisUtils, never()).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
+        verifyNoInteractions(chatFileService);
     }
 
     // 可见用户不能包含自己

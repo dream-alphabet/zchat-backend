@@ -37,4 +37,6 @@ public class ChatMessageRes {
     private Integer status;
     @Schema(description = "附加数据, json格式")
     private String data;
+    @Schema(description = "客户端消息幂等ID")
+    private String clientMsgId;
 }

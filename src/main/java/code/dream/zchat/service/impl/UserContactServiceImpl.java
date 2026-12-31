@@ -340,15 +340,15 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
             }
         }
         userContactMapper.updateUserContactStatus(userId, contactId, UserContactStatusEnum.DELETE.getStatus());
-        // 权限已变化，清理双方的文件鉴权缓存（避免 10 秒内仍可访问对方媒体）
-        FileController.evictUser(userId);
+        // 权限已变化，事务提交后清理双方的文件鉴权缓存（避免 10 秒内仍可访问对方媒体）
+        TransactionUtils.afterCommit(() -> FileController.evictUser(userId));
         if (contactTypeEnum == UserContactTypeEnum.USER) {
             // 单方删除好友：只清空删除方视角并隐藏其会话入口，保留对方历史消息和文件
             long clearTime = System.currentTimeMillis();
             chatSessionUserMapper.clearSessionUser(userId, contactId, clearTime);
             if (friend) {
                 userContactMapper.updateUserContactStatus(contactId, userId, UserContactStatusEnum.BE_DELETED.getStatus());
-                FileController.evictUser(contactId);
+                TransactionUtils.afterCommit(() -> FileController.evictUser(contactId));
             }
             // 只通知删除方自己清理本地联系人和会话；对方仍保留历史聊天记录
             TransactionUtils.afterCommit(() -> channelContextUtils.sendDeleteContact(userId, contactId, contactType));
@@ -419,7 +419,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         update(updateWrapper);
         // 朋友圈权限变化后清理对方的文件鉴权缓存，避免 10 秒内仍能访问旧权限媒体
         if (permission != null) {
-            FileController.evictUser(contactId);
+            TransactionUtils.afterCommit(() -> FileController.evictUser(contactId));
         }
     }
 

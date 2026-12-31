@@ -82,4 +82,39 @@ class ChatFileCleanupTaskTest {
 
         assertThat(file).exists();
     }
+
+    // 超过 1 天的临时文件要清理，正在写入的新临时文件和正式文件不能误删
+    @Test
+    void deletesOnlyStaleTempFiles() throws Exception {
+        AppConfigProperties props = new AppConfigProperties();
+        props.setFileFolder(tempDir.toString());
+        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props);
+        Path messages = Files.createDirectories(tempDir.resolve("messages"));
+        Path moments = Files.createDirectories(tempDir.resolve("moments"));
+        Path background = Files.createDirectories(tempDir.resolve("moments_background"));
+        Path avatar = Files.createDirectories(tempDir.resolve("avatar"));
+        long old = System.currentTimeMillis() - 2 * 24 * 60 * 60 * 1000L;
+        Path oldUpload = Files.write(messages.resolve(".upload_abc-123.tmp"), new byte[]{1});
+        Path oldCover = Files.write(messages.resolve(".5_cover_abc-123.tmp.jpg"), new byte[]{2});
+        Path oldAvatar = Files.write(avatar.resolve(".U123456789012_abc-123.tmp"), new byte[]{5});
+        Path oldBackground = Files.write(background.resolve(".U123456789012_abc-123.tmp"), new byte[]{7});
+        Path freshUpload = Files.write(messages.resolve(".upload_new.tmp"), new byte[]{3});
+        Path formal = Files.write(moments.resolve("5.jpg"), new byte[]{4});
+        Path formalAvatar = Files.write(avatar.resolve("U123456789012.jpg"), new byte[]{6});
+        Path formalBackground = Files.write(background.resolve("U123456789012.jpg"), new byte[]{8});
+        for (Path p : List.of(oldUpload, oldCover, oldAvatar, oldBackground, formal)) {
+            assertThat(p.toFile().setLastModified(old)).isTrue();
+        }
+
+        task.cleanupStaleTempFiles();
+
+        assertThat(oldUpload).doesNotExist();
+        assertThat(oldCover).doesNotExist();
+        assertThat(oldAvatar).doesNotExist();
+        assertThat(oldBackground).doesNotExist();
+        assertThat(freshUpload).exists();
+        assertThat(formal).exists();
+        assertThat(formalAvatar).exists();
+        assertThat(formalBackground).exists();
+    }
 }

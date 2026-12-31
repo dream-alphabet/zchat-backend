@@ -244,6 +244,22 @@ class AiRobotServiceImplTest {
         assertThat(captor.getValue().getMessageContent()).hasSize(ROBOT_AI_MAX_LENGTH);
     }
 
+    // 截断位置落在 emoji 上时按 code point 截断，不产生孤立代理
+    @Test
+    void longAiResponseWithEmojiIsTruncatedSafely() {
+        String reply = "a".repeat(ROBOT_AI_MAX_LENGTH - 1) + "😀😀😀";
+        when(callResponseSpec.content()).thenReturn(reply);
+
+        aiRobotService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
+                null, "你好", null, null);
+
+        ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
+        verify(chatSessionService).sendMessage(captor.capture(), eq(ROBOT_USER_ID));
+        String content = captor.getValue().getMessageContent();
+        assertThat(content.codePointCount(0, content.length())).isEqualTo(ROBOT_AI_MAX_LENGTH);
+        assertThat(content).isEqualTo("a".repeat(ROBOT_AI_MAX_LENGTH - 1) + "😀");
+    }
+
     // 图片文件不存在时降级为纯文本
     @Test
     void missingImageDegradesToTextOnly() {

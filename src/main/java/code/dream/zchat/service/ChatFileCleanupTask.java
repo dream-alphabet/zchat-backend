@@ -18,6 +18,8 @@ import java.util.regex.Pattern;
 
 import static code.dream.zchat.constants.Constants.MESSAGE_FOLDER;
 import static code.dream.zchat.constants.Constants.MOMENTS_FOLDER;
+import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
+import static code.dream.zchat.constants.Constants.MOMENTS_BACKGROUND_FOLDER;
 
 /**
  * 定期清理没有任何消息/快照/朋友圈引用的 chat_file 记录及本地磁盘文件
@@ -31,6 +33,10 @@ public class ChatFileCleanupTask {
     private static final int MAX_BATCHES = 100;
     // 文件名匹配模式：{id}.{ext} 或 {id}_cover.jpg
     private static final Pattern FILE_NAME_PATTERN = Pattern.compile("^(\\d+)(?:_cover)?\\.[A-Za-z0-9]+$");
+    // 上传/封面/头像生成的临时文件：.upload_<uuid>.tmp、.<id>_cover_<uuid>.tmp.jpg 或 .<contactId>_<uuid>.tmp
+    private static final Pattern TEMP_FILE_PATTERN = Pattern.compile("^\\.(?:upload_|[A-Za-z0-9]+_).+\\.tmp(?:\\.jpg)?$");
+    // 临时文件超过 1 天仍存在视为进程异常退出的残留
+    private static final long TEMP_FILE_MAX_AGE_MS = 24 * 60 * 60 * 1000L;
 
     private final ChatFileMapper chatFileMapper;
     private final AppConfigProperties appConfigProperties;
@@ -62,14 +68,41 @@ public class ChatFileCleanupTask {
                 progressed = true;
                 deleteIndexed(messages, id);
                 deleteIndexed(moments, id);
-                FileController.evictFile(MESSAGE_FOLDER, id);
-                FileController.evictFile(MOMENTS_FOLDER, id);
+                FileController.evictFile(id);
             }
             if (!progressed) {
                 return;
             }
             if (ids.size() < BATCH_SIZE) {
                 return;
+            }
+        }
+    }
+
+    // 单独清理进程异常退出残留的上传/封面临时文件（正式文件索引不匹配这些名字）
+    @Scheduled(cron = "0 45 3 * * *")
+    public void cleanupStaleTempFiles() {
+        long cutoff = System.currentTimeMillis() - TEMP_FILE_MAX_AGE_MS;
+        cleanupTempDir(new File(appConfigProperties.getFileFolder(), AVATAR_FOLDER), cutoff);
+        cleanupTempDir(new File(appConfigProperties.getFileFolder(), MESSAGE_FOLDER), cutoff);
+        cleanupTempDir(new File(appConfigProperties.getFileFolder(), MOMENTS_FOLDER), cutoff);
+        cleanupTempDir(new File(appConfigProperties.getFileFolder(), MOMENTS_BACKGROUND_FOLDER), cutoff);
+    }
+
+    private void cleanupTempDir(File dir, long cutoff) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File file : files) {
+            if (!file.isFile() || !TEMP_FILE_PATTERN.matcher(file.getName()).matches()) {
+                continue;
+            }
+            if (file.lastModified() >= cutoff) {
+                continue;
+            }
+            if (!file.delete()) {
+                log.warn("临时文件删除失败, path: {}", file.getAbsolutePath());
             }
         }
     }

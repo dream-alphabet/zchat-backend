@@ -146,9 +146,9 @@ public class AiRobotServiceImpl implements IAiRobotService {
         if (content == null || content.isBlank()) {
             return ROBOT_AI_BUSY_REPLY;
         }
-        // 超长截断
-        if (content.length() > ROBOT_AI_MAX_LENGTH) {
-            content = content.substring(0, ROBOT_AI_MAX_LENGTH);
+        // 超长截断：按 code point 计数，避免把 emoji 切成孤立代理导致入库失败
+        if (content.codePointCount(0, content.length()) > ROBOT_AI_MAX_LENGTH) {
+            content = StringTools.substringByCodePoints(content, ROBOT_AI_MAX_LENGTH);
         }
         return content;
     }
