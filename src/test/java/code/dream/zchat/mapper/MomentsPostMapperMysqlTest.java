@@ -67,7 +67,6 @@ class MomentsPostMapperMysqlTest {
                         .toList();
                 assertThat(contents).containsExactlyInAnyOrder(
                         "public-friend", "partial-include", "exclude-other", "self-post");
-                assertThat(mapper.getTimelineCount("T_MP_V1")).isEqualTo(4);
 
                 // 指定用户动态只按可见性过滤（自己看自己能看到全部未删除）
                 assertThat(mapper.getUserTimeline("T_MP_A1", "T_MP_A1", 0, 50)).hasSize(6);

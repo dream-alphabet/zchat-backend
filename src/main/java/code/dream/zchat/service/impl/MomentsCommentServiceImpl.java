@@ -16,7 +16,6 @@ import code.dream.zchat.service.IMomentsCommentService;
 import code.dream.zchat.service.MomentsVisibility;
 import code.dream.zchat.utils.UserContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
@@ -145,32 +144,22 @@ public class MomentsCommentServiceImpl extends ServiceImpl<MomentsCommentMapper,
             throw new AppException("无权限删除此评论");
         }
 
-        // 一次查出该动态所有有效评论，在内存里按父子关系收集后代，避免按层级逐次查库
-        List<MomentsComment> activeComments = list(new LambdaQueryWrapper<MomentsComment>()
-                .eq(MomentsComment::getPostId, comment.getPostId())
-                .eq(MomentsComment::getStatus, 0));
-        Map<Integer, List<Integer>> childrenByParent = new HashMap<>();
-        for (MomentsComment item : activeComments) {
-            if (item.getParentId() != null && item.getId() != null) {
-                childrenByParent.computeIfAbsent(item.getParentId(), k -> new ArrayList<>()).add(item.getId());
+        // 按层分批标记并只带下一层 id，内存不随整帖评论内容/总后代数量膨胀
+        List<Integer> frontier = List.of(commentId);
+        int deleted = 0;
+        while (!frontier.isEmpty()) {
+            for (int i = 0; i < frontier.size(); i += 500) {
+                deleted += baseMapper.markDeletedByIds(
+                        frontier.subList(i, Math.min(frontier.size(), i + 500)));
             }
+            List<Integer> children = new ArrayList<>();
+            for (int i = 0; i < frontier.size(); i += 500) {
+                children.addAll(baseMapper.selectChildIds(
+                        frontier.subList(i, Math.min(frontier.size(), i + 500))));
+            }
+            frontier = children;
         }
-        Set<Integer> ids = new HashSet<>();
-        java.util.Deque<Integer> stack = new java.util.ArrayDeque<>();
-        stack.push(commentId);
-        while (!stack.isEmpty()) {
-            Integer current = stack.pop();
-            if (!ids.add(current)) {
-                continue;
-            }
-            for (Integer childId : childrenByParent.getOrDefault(current, List.of())) {
-                stack.push(childId);
-            }
-        }
-        update(new LambdaUpdateWrapper<MomentsComment>()
-                .in(MomentsComment::getId, ids)
-                .set(MomentsComment::getStatus, -1));
-        return ids.size();
+        return deleted;
     }
 
     @Override

@@ -27,6 +27,8 @@ spring:
     time-zone: GMT+8
   servlet:
     multipart:
+      # 鉴权通过后再解析 multipart，避免匿名请求先落盘 120MB 临时文件
+      resolve-lazily: true
       # 设置单个文件的最大大小
       max-file-size: 120MB
       # 设置整个请求的最大大小

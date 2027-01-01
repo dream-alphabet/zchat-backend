@@ -40,6 +40,9 @@ import static code.dream.zchat.constants.Constants.LOGIN_LOCK_KEY;
 @Service
 @RequiredArgsConstructor
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
+    private static final String DUMMY_PASSWORD_HASH =
+            cn.hutool.crypto.digest.BCrypt.hashpw("zchat-dummy-password");
+
     private final RedisUtils redisUtils;
     private final AppConfigProperties appConfigProperties;
     private final IUserContactService userContactService;
@@ -99,12 +102,14 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         LambdaQueryWrapper<User> queryWrapper = new LambdaQueryWrapper<>();
         queryWrapper.eq(User::getEmail, email);
         User user = getOne(queryWrapper);
+        String rawPassword = loginReq.getPassword();
         if (user == null) {
             // 与密码错误使用同一文案，避免枚举已注册邮箱
+            // 同时做一次等价耗时的 BCrypt 校验，避免通过响应时间枚举邮箱
+            cn.hutool.crypto.digest.BCrypt.checkpw(rawPassword, DUMMY_PASSWORD_HASH);
             throw new AppException("邮箱或密码错误");
         }
         // 密码错误（兼容历史 MD5 密码，登录成功后升级为 BCrypt）
-        String rawPassword = loginReq.getPassword();
         String storedPassword = user.getPassword();
         if (storedPassword != null && storedPassword.startsWith("$2")) {
             if (!cn.hutool.crypto.digest.BCrypt.checkpw(rawPassword, storedPassword)) {
@@ -134,6 +139,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         redisUtils.removeUserToken(user.getUserId());
         channelContextUtils.kickOldChannel(user.getUserId());
         redisUtils.refreshToken(user, token);
+        redisUtils.removeLoginLockIfValue(user.getUserId(), token);
         LoginRes loginRes = new LoginRes();
         loginRes.setToken(token);
         return loginRes;

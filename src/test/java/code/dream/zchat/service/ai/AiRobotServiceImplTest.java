@@ -64,6 +64,7 @@ class AiRobotServiceImplTest {
                 command -> command.run());
         // lenient: 非文本/图片消息不消耗限流配额, 不调用tryInc, 此stub仅对走限流分支的用例生效
         lenient().when(redisUtils.tryInc(anyString(), anyInt(), anyLong())).thenReturn(true);
+        lenient().when(redisUtils.trySet(anyString(), anyString(), anyLong())).thenReturn(true);
         // lenient: 限流/不支持类型等路径不会调用prompt链, 这些stub仅在调用ai的用例中生效
         lenient().when(chatClient.prompt()).thenReturn(requestSpec);
         lenient().when(requestSpec.messages(any(UserMessage.class))).thenReturn(requestSpec);
@@ -88,6 +89,17 @@ class AiRobotServiceImplTest {
         assertThat(req.getMessageContent()).isEqualTo("你好，我是机器人");
         verify(channelContextUtils).sendAiTyping("user1", "session1");
         verify(redisUtils).tryInc(AI_RATE_LIMIT_KEY + "user1", 10, 60);
+    }
+
+    @Test
+    void textReplyAcquiresAndReleasesDistributedLock() {
+        when(callResponseSpec.content()).thenReturn("ok");
+
+        aiRobotService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
+                null, "你好", null, null);
+
+        verify(redisUtils).trySet(startsWith(AI_REPLY_LOCK_KEY + "user1"), anyString(), eq(300L));
+        verify(redisUtils).removeKeyIfValueMatches(startsWith(AI_REPLY_LOCK_KEY + "user1"), anyString());
     }
 
     // 图片消息触发多模态调用(带media)
@@ -151,10 +163,11 @@ class AiRobotServiceImplTest {
         verify(channelContextUtils, never()).sendAiTyping(anyString(), anyString());
     }
 
-    // 限流时发送限流文案且不调ai
+    // 限流时每个窗口只发送一次限流文案且不调ai
     @Test
     void rateLimitedSendsLimitReply() {
-        when(redisUtils.tryInc(anyString(), anyInt(), anyLong())).thenReturn(false);
+        when(redisUtils.tryInc(eq(AI_RATE_LIMIT_KEY + "user1"), anyInt(), anyLong())).thenReturn(false);
+        when(redisUtils.tryInc(eq(AI_RATE_LIMIT_KEY + "user1:notice"), anyInt(), anyLong())).thenReturn(true);
 
         aiRobotService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
                 null, "你好", null, null);
@@ -203,7 +216,8 @@ class AiRobotServiceImplTest {
     // 限流提示发送失败时不能把已满的配额减回来
     @Test
     void rateLimitReplyFailureDoesNotDecrQuota() {
-        when(redisUtils.tryInc(anyString(), anyInt(), anyLong())).thenReturn(false);
+        when(redisUtils.tryInc(eq(AI_RATE_LIMIT_KEY + "user1"), anyInt(), anyLong())).thenReturn(false);
+        when(redisUtils.tryInc(eq(AI_RATE_LIMIT_KEY + "user1:notice"), anyInt(), anyLong())).thenReturn(true);
         doAnswer(inv -> {
             SendMsgReq req = inv.getArgument(0);
             if (ROBOT_AI_LIMIT_REPLY.equals(req.getMessageContent())) {
@@ -216,6 +230,17 @@ class AiRobotServiceImplTest {
                 null, "你好", null, null);
 
         verify(redisUtils, never()).decr(anyString());
+    }
+
+    @Test
+    void rateLimitedNoticeSentAtMostOncePerWindow() {
+        when(redisUtils.tryInc(eq(AI_RATE_LIMIT_KEY + "user1"), anyInt(), anyLong())).thenReturn(false);
+        when(redisUtils.tryInc(eq(AI_RATE_LIMIT_KEY + "user1:notice"), anyInt(), anyLong())).thenReturn(false);
+
+        aiRobotService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
+                null, "你好", null, null);
+
+        verifyNoInteractions(chatSessionService);
     }
 
     // ai返回空时发送兜底文案
@@ -276,9 +301,9 @@ class AiRobotServiceImplTest {
         assertThat(userCaptor.getValue().getMedia()).isEmpty();
     }
 
-    // 线程池队列满时回复机器人繁忙，不静默丢弃
+    // 线程池队列满时不在请求线程同步写库
     @Test
-    void rejectedTaskSendsBusyReply() {
+    void rejectedTaskDoesNotSendReplySynchronously() {
         AiRobotServiceImpl rejectedService = new AiRobotServiceImpl(chatClient, chatSessionService, redisUtils,
                 channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties,
                 command -> {
@@ -288,14 +313,12 @@ class AiRobotServiceImplTest {
         rejectedService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
                 null, "你好", null, null);
 
-        ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
-        verify(chatSessionService).sendMessage(captor.capture(), eq(ROBOT_USER_ID));
-        assertThat(captor.getValue().getMessageContent()).isEqualTo(ROBOT_AI_BUSY_REPLY);
+        verifyNoInteractions(chatSessionService);
     }
 
-    // Spring ThreadPoolTaskExecutor 队列满时实际抛出的是 TaskRejectedException
+    // Spring ThreadPoolTaskExecutor 队列满时同样不写库
     @Test
-    void taskRejectedExceptionSendsBusyReply() {
+    void taskRejectedExceptionDoesNotSendReplySynchronously() {
         AiRobotServiceImpl rejectedService = new AiRobotServiceImpl(chatClient, chatSessionService, redisUtils,
                 channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties,
                 command -> {
@@ -305,8 +328,6 @@ class AiRobotServiceImplTest {
         rejectedService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
                 null, "你好", null, null);
 
-        ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
-        verify(chatSessionService).sendMessage(captor.capture(), eq(ROBOT_USER_ID));
-        assertThat(captor.getValue().getMessageContent()).isEqualTo(ROBOT_AI_BUSY_REPLY);
+        verifyNoInteractions(chatSessionService);
     }
 }

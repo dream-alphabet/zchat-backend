@@ -18,6 +18,7 @@ import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import io.netty.handler.logging.LogLevel;
 import io.netty.handler.logging.LoggingHandler;
 import io.netty.handler.timeout.IdleStateHandler;
+import io.netty.util.concurrent.DefaultEventExecutorGroup;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,6 +32,9 @@ import java.util.concurrent.TimeUnit;
 public class NettyWebsocket {
     private static final EventLoopGroup bossGroup = new NioEventLoopGroup(1);
     private static final EventLoopGroup workerGroup = new NioEventLoopGroup();
+    // Redis 鉴权和心跳写入离开 IO 线程，同一连接的回调仍按顺序执行
+    private static final DefaultEventExecutorGroup WS_HANDLER_GROUP =
+            new DefaultEventExecutorGroup(Math.max(2, Runtime.getRuntime().availableProcessors() * 2));
     private Channel serverChannel;
 
     private final AppConfigProperties appConfigProperties;
@@ -47,6 +51,7 @@ public class NettyWebsocket {
         }
         bossGroup.shutdownGracefully();
         workerGroup.shutdownGracefully();
+        WS_HANDLER_GROUP.shutdownGracefully();
     }
 
     public void start() throws InterruptedException {
@@ -72,7 +77,7 @@ public class NettyWebsocket {
                 // 对websocket协议的支持
                 pipeline.addLast(new WebSocketServerProtocolHandler("/ws", null, true, 64 * 1024, true, true));
                 // websocket处理器
-                pipeline.addLast(websocketHandler);
+                pipeline.addLast(WS_HANDLER_GROUP, websocketHandler);
             }
         });
         ChannelFuture channelFuture = bootstrap.bind(appConfigProperties.getWsPort()).sync();
@@ -80,4 +85,3 @@ public class NettyWebsocket {
         log.info("websocket服务启动成功，端口：{}", appConfigProperties.getWsPort());
     }
 }
-

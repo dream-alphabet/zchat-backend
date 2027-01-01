@@ -71,6 +71,8 @@ public class Constants {
     public static final String ROBOT_PERSON_DESC = "我是一个乐于助人的机器人，希望我可以帮上你的忙";
     // 机器人限流key
     public static final String AI_RATE_LIMIT_KEY = "ai:rate:";
+    // 机器人回复串行锁key（多实例共享）
+    public static final String AI_REPLY_LOCK_KEY = "ai:reply:lock:";
     // 机器人ai系统提示
     public static final String ROBOT_AI_SYSTEM_PROMPT = "你是zchat的机器人助手，名字叫\"" + ROBOT_NICKNAME + "\"，"
             + ROBOT_PERSON_DESC + "。你乐于助人，用简洁的中文回答，不知道的事情直接说明不要编造，"

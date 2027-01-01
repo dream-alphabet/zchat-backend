@@ -23,7 +23,6 @@ import org.springframework.util.MimeType;
 
 import java.io.File;
 import java.nio.file.Files;
-import java.util.concurrent.locks.ReentrantLock;
 
 import static code.dream.zchat.constants.Constants.*;
 
@@ -43,20 +42,10 @@ public class AiRobotServiceImpl implements IAiRobotService {
     private final AiRobotProperties aiRobotProperties;
     private final java.util.concurrent.Executor aiTaskExecutor;
 
-    // 按用户分段锁：同一用户串行处理防止上下文错乱，固定数组避免锁表随历史用户数增长
-    // 锁内包含外部 AI 请求，段数取大一些降低无关用户碰撞等待
-    private static final int LOCK_STRIPES = 512;
-    private static final ReentrantLock[] USER_LOCKS = new ReentrantLock[LOCK_STRIPES];
-
-    static {
-        for (int i = 0; i < USER_LOCKS.length; i++) {
-            USER_LOCKS[i] = new ReentrantLock();
-        }
-    }
-
-    private static ReentrantLock userLock(String userId) {
-        return USER_LOCKS[(userId.hashCode() & 0x7fffffff) % LOCK_STRIPES];
-    }
+    // Redis 锁保证多实例下同一用户的 AI 请求也串行，TTL 覆盖单次模型调用
+    private static final long REPLY_LOCK_TTL_SECONDS = 300L;
+    private static final long REPLY_LOCK_WAIT_MS = 30_000L;
+    private static final long REPLY_LOCK_RETRY_MS = 50L;
 
     @Override
     public void triggerReply(String sessionId, String contactId, Integer messageType, Integer fileType,
@@ -67,19 +56,19 @@ public class AiRobotServiceImpl implements IAiRobotService {
                     messageContent, fileName, fileId));
         } catch (java.util.concurrent.RejectedExecutionException e) {
             log.warn("机器人ai任务队列已满, contactId: {}", contactId);
-            try {
-                sendReply(contactId, ROBOT_AI_BUSY_REPLY);
-            } catch (Exception ex) {
-                log.error("发送机器人繁忙提示失败, contactId: {}", contactId, ex);
-            }
+            // 队列已满时不在发送请求线程同步写库发提示，避免拖慢普通消息发送
         }
     }
 
     private void handleReply(String sessionId, String contactId, Integer messageType, Integer fileType,
                              String messageContent, String fileName, Integer fileId) {
-        // 同一用户串行处理
-        ReentrantLock lock = userLock(contactId);
-        lock.lock();
+        // shortcut: 分布式锁等待上限 30 秒且不续期，超时丢弃本次触发；需要长时间排队时改用消息队列
+        String lockKey = AI_REPLY_LOCK_KEY + contactId;
+        String lockValue = java.util.UUID.randomUUID().toString();
+        if (!acquireReplyLock(lockKey, lockValue)) {
+            log.warn("机器人ai处理锁等待超时, contactId: {}", contactId);
+            return;
+        }
         boolean quotaConsumed = false;
         try {
             // 非文本/图片消息不消耗限流配额, 直接回复提示
@@ -89,7 +78,10 @@ public class AiRobotServiceImpl implements IAiRobotService {
             }
             // 限流(每分钟最多rateLimit条)
             if (!redisUtils.tryInc(AI_RATE_LIMIT_KEY + contactId, aiRobotProperties.getRateLimit(), 60)) {
-                sendReply(contactId, ROBOT_AI_LIMIT_REPLY);
+                // 每个限流窗口最多提示一次，避免超限请求放大成大量机器人消息
+                if (redisUtils.tryInc(AI_RATE_LIMIT_KEY + contactId + ":notice", 1, 60)) {
+                    sendReply(contactId, ROBOT_AI_LIMIT_REPLY);
+                }
                 return;
             }
             quotaConsumed = true;
@@ -106,7 +98,34 @@ public class AiRobotServiceImpl implements IAiRobotService {
             }
             sendReply(contactId, ROBOT_AI_BUSY_REPLY);
         } finally {
-            lock.unlock();
+            try {
+                redisUtils.removeKeyIfValueMatches(lockKey, lockValue);
+            } catch (Exception e) {
+                log.warn("释放机器人ai处理锁失败, contactId: {}", contactId, e);
+            }
+        }
+    }
+
+    private boolean acquireReplyLock(String lockKey, String lockValue) {
+        long deadline = System.currentTimeMillis() + REPLY_LOCK_WAIT_MS;
+        while (true) {
+            try {
+                if (redisUtils.trySet(lockKey, lockValue, REPLY_LOCK_TTL_SECONDS)) {
+                    return true;
+                }
+            } catch (Exception e) {
+                log.warn("获取机器人ai处理锁失败, key: {}", lockKey, e);
+                return false;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return false;
+            }
+            try {
+                Thread.sleep(REPLY_LOCK_RETRY_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
         }
     }
 

@@ -44,14 +44,6 @@
         LIMIT #{offset}, #{limit}
     </select>
 
-    <select id="getTimelineCount" resultType="long">
-        SELECT COUNT(*)
-        FROM moments_post mp
-        WHERE <include refid="friendScope"/>
-        <include refid="visibleCondition"/>
-    </select>
-
-
     <select id="getUserTimeline" resultType="code.dream.zchat.entity.res.moments.MomentsTimelineRes">
         SELECT mp.id          AS post_id,
                mp.user_id,
@@ -67,10 +59,4 @@
         LIMIT #{offset}, #{limit}
     </select>
 
-    <select id="getUserTimelineCount" resultType="long">
-        SELECT COUNT(*)
-        FROM moments_post mp
-        WHERE mp.user_id = #{targetUserId}
-        <include refid="visibleCondition"/>
-    </select>
 </mapper>

@@ -20,10 +20,13 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -65,6 +68,7 @@ class ChannelContextUtilsTest {
         utils.removeChannel(oldChannel);
 
         verify(redisUtils, never()).removeHeartbeat("U1");
+        verify(redisUtils, never()).removeHeartbeatIfMatches(eq("U1"), anyString());
         newChannel.finishAndReleaseAll();
         oldChannel.finishAndReleaseAll();
     }
@@ -77,8 +81,8 @@ class ChannelContextUtilsTest {
 
         utils.removeChannel(channel);
 
-        // 异步 initChannel 可能在 removeChannel 之后补存并清理一次心跳，这里只要求至少清理过一次
-        verify(redisUtils, atLeastOnce()).removeHeartbeat("U2");
+        // 异步 initChannel 可能在 removeChannel 之后补存并清理一次心跳，这里只要求至少按连接清理过一次
+        verify(redisUtils, timeout(2000).atLeastOnce()).removeHeartbeatIfMatches(eq("U2"), anyString());
         channel.finishAndReleaseAll();
     }
 
@@ -88,11 +92,14 @@ class ChannelContextUtilsTest {
         utils.logout("U9", "T9");
 
         verify(userMapper, never()).updateById(any(code.dream.zchat.entity.po.User.class));
+        verify(redisUtils, never()).removeHeartbeat("U9");
+        verify(redisUtils, never()).removeHeartbeatIfMatches(anyString(), anyString());
+        verify(redisUtils).removeHeartbeatIfTokenMatches("U9", "T9");
     }
 
     // 退出登录已写入下线时间，随后连接关闭不能再用更晚时间覆盖
     @Test
-    void logoutThenCloseDoesNotOverwriteLastOffTime() {
+    void logoutThenCloseDoesNotOverwriteLastOffTime() throws Exception {
         EmbeddedChannel channel = new EmbeddedChannel();
         utils.bindAuthToken(channel, "T3");
         utils.addChannel(channel, "U3").join();
@@ -100,6 +107,7 @@ class ChannelContextUtilsTest {
 
         utils.logout("U3", "T3");
         utils.removeChannel(channel);
+        Thread.sleep(300);
 
         verify(userMapper, times(1)).updateById(any(code.dream.zchat.entity.po.User.class));
         channel.finishAndReleaseAll();
@@ -107,7 +115,7 @@ class ChannelContextUtilsTest {
 
     // 新登录踢旧连接写入旧连接最后活跃时间，不写新登录时间
     @Test
-    void kickOldChannelWritesLastActiveTime() {
+    void kickOldChannelWritesLastActiveTime() throws Exception {
         EmbeddedChannel channel = new EmbeddedChannel();
         utils.addChannel(channel, "U4").join();
         long before = System.currentTimeMillis();
@@ -117,6 +125,7 @@ class ChannelContextUtilsTest {
 
         utils.kickOldChannel("U4");
         utils.removeChannel(channel);
+        Thread.sleep(300);
 
         ArgumentCaptor<code.dream.zchat.entity.po.User> captor =
                 ArgumentCaptor.forClass(code.dream.zchat.entity.po.User.class);
@@ -127,7 +136,7 @@ class ChannelContextUtilsTest {
 
     // 已明确退出后重复踢连接不能覆盖退出时间
     @Test
-    void kickAfterLogoutDoesNotOverwriteOfflineTime() {
+    void kickAfterLogoutDoesNotOverwriteOfflineTime() throws Exception {
         EmbeddedChannel channel = new EmbeddedChannel();
         utils.bindAuthToken(channel, "T5");
         utils.addChannel(channel, "U5").join();
@@ -136,6 +145,7 @@ class ChannelContextUtilsTest {
 
         utils.kickOldChannel("U5");
         utils.removeChannel(channel);
+        Thread.sleep(300);
 
         verify(userMapper, never()).updateById(any(code.dream.zchat.entity.po.User.class));
         channel.finishAndReleaseAll();
@@ -152,6 +162,7 @@ class ChannelContextUtilsTest {
 
         assertThat(channel.isOpen()).isTrue();
         verify(redisUtils, never()).removeHeartbeat("U6");
+        verify(redisUtils, never()).removeHeartbeatIfMatches(anyString(), anyString());
         verify(userMapper, never()).updateById(any(code.dream.zchat.entity.po.User.class));
         channel.finishAndReleaseAll();
     }
@@ -218,5 +229,131 @@ class ChannelContextUtilsTest {
         utils.removeFromGroup("U1", "G2");
 
         channel.finishAndReleaseAll();
+    }
+
+    // 断线清理读取通话锁放到异步线程，不能在 Netty 调用线程同步读 Redis
+    @Test
+    void removeChannelReadsRtcLockInAsyncWorker() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        utils.addChannel(channel, "U8").join();
+        java.util.concurrent.atomic.AtomicReference<String> threadName =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        when(redisUtils.getRtcLock("U8")).thenAnswer(inv -> {
+            threadName.set(Thread.currentThread().getName());
+            return null;
+        });
+
+        utils.removeChannel(channel);
+
+        verify(redisUtils, timeout(2000)).getRtcLock("U8");
+        assertThat(threadName.get()).startsWith("ws-cleanup");
+        channel.finishAndReleaseAll();
+    }
+
+    // 离线清理在 Redis 中阻塞时，新连接 addChannel 不能被同一把用户锁拖住
+    @Test
+    void addChannelNotBlockedByCleanupRedisIo() throws Exception {
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        when(redisUtils.getRtcLock("U10")).thenAnswer(inv -> {
+            entered.countDown();
+            release.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return null;
+        });
+        EmbeddedChannel oldChannel = new EmbeddedChannel();
+        EmbeddedChannel newChannel = new EmbeddedChannel();
+        try {
+            utils.addChannel(oldChannel, "U10").join();
+            utils.removeChannel(oldChannel);
+            assertThat(entered.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+            // 清理线程正卡在 Redis 调用，新连接仍应立即完成映射写入
+            long start = System.nanoTime();
+            utils.addChannel(newChannel, "U10").join();
+            long elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertThat(elapsedMs).isLessThan(1000L);
+        } finally {
+            release.countDown();
+            oldChannel.finishAndReleaseAll();
+            newChannel.finishAndReleaseAll();
+        }
+    }
+
+    // 清理任务被延迟时，下线时间仍应记录真实断开时刻，不能把期间收到的消息算成已读
+    @Test
+    void offlineCleanupUsesDisconnectTimeWhenDelayed() throws Exception {
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        when(redisUtils.getRtcLock("U11")).thenAnswer(inv -> {
+            entered.countDown();
+            release.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return null;
+        });
+        EmbeddedChannel channel = new EmbeddedChannel();
+        try {
+            utils.addChannel(channel, "U11").join();
+            clearInvocations(userMapper);
+            long before = System.currentTimeMillis();
+            utils.removeChannel(channel);
+            long afterRemove = System.currentTimeMillis();
+            assertThat(entered.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(120);
+            release.countDown();
+
+            ArgumentCaptor<code.dream.zchat.entity.po.User> captor =
+                    ArgumentCaptor.forClass(code.dream.zchat.entity.po.User.class);
+            verify(userMapper, timeout(2000)).updateById(captor.capture());
+            assertThat(captor.getValue().getLastOffTime()).isBetween(before, afterRemove);
+        } finally {
+            release.countDown();
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    // 同一 token 重连也必须生成不同的心跳值，旧连接条件删除不能删到新连接心跳
+    @Test
+    void sameTokenChannelsUseDistinctHeartbeatValues() {
+        EmbeddedChannel oldChannel = new EmbeddedChannel();
+        EmbeddedChannel newChannel = new EmbeddedChannel();
+        utils.bindAuthToken(oldChannel, "same-token");
+        utils.bindAuthToken(newChannel, "same-token");
+        try {
+            utils.refreshHeartbeat(oldChannel, "U16");
+            utils.refreshHeartbeat(newChannel, "U16");
+
+            ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
+            verify(redisUtils, times(2)).saveHeartbeat(eq("U16"), captor.capture(), anyLong());
+            assertThat(captor.getAllValues()).hasSize(2);
+            assertThat(captor.getAllValues().get(0))
+                    .isNotEqualTo(captor.getAllValues().get(1));
+        } finally {
+            oldChannel.finishAndReleaseAll();
+            newChannel.finishAndReleaseAll();
+        }
+    }
+
+    // 连接加入映射表时同步写心跳，且后加入连接的代次更大，迟到旧写入不会覆盖新连接
+    @Test
+    void addChannelWritesHeartbeatWithIncreasingGeneration() {
+        EmbeddedChannel oldChannel = new EmbeddedChannel();
+        EmbeddedChannel newChannel = new EmbeddedChannel();
+        try {
+            long beforeMillis = System.currentTimeMillis();
+            utils.addChannel(oldChannel, "U17").join();
+            utils.addChannel(newChannel, "U17").join();
+
+            ArgumentCaptor<String> valueCaptor = ArgumentCaptor.forClass(String.class);
+            ArgumentCaptor<Long> generationCaptor = ArgumentCaptor.forClass(Long.class);
+            verify(redisUtils, times(2)).saveHeartbeat(eq("U17"), valueCaptor.capture(), generationCaptor.capture());
+            assertThat(valueCaptor.getAllValues().get(0))
+                    .isNotEqualTo(valueCaptor.getAllValues().get(1));
+            assertThat(generationCaptor.getAllValues().get(1))
+                    .isGreaterThan(generationCaptor.getAllValues().get(0));
+            // 代次随真实时间增长，后端重启后新进程的代次也会大于旧进程写入 Redis 的代次
+            assertThat(generationCaptor.getAllValues().get(0)).isGreaterThanOrEqualTo(beforeMillis * 1000L);
+        } finally {
+            oldChannel.finishAndReleaseAll();
+            newChannel.finishAndReleaseAll();
+        }
     }
 }

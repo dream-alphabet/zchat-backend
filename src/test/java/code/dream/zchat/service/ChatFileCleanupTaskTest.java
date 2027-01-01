@@ -83,6 +83,21 @@ class ChatFileCleanupTaskTest {
         assertThat(file).exists();
     }
 
+    @Test
+    void deletesExtensionlessOrphanFile() throws Exception {
+        AppConfigProperties props = new AppConfigProperties();
+        props.setFileFolder(tempDir.toString());
+        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props);
+        Path messages = Files.createDirectories(tempDir.resolve("messages"));
+        Path file = Files.write(messages.resolve("9"), new byte[]{1});
+        when(chatFileMapper.selectOrphanIds(500)).thenReturn(List.of(9), List.of());
+        when(chatFileMapper.deleteOrphanById(9)).thenReturn(1);
+
+        task.cleanupOrphans();
+
+        assertThat(file).doesNotExist();
+    }
+
     // 超过 1 天的临时文件要清理，正在写入的新临时文件和正式文件不能误删
     @Test
     void deletesOnlyStaleTempFiles() throws Exception {

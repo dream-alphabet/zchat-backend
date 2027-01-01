@@ -12,14 +12,15 @@ fi
 APP_USER="${MYSQL_APP_USER:-zchat}"
 
 escape_sql() {
-  printf '%s' "$1" | sed "s/'/''/g"
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/''/g"
 }
 USER_SQL=$(escape_sql "$APP_USER")
 PASS_SQL=$(escape_sql "$MYSQL_APP_PASSWORD")
 
-docker compose exec -T mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" <<SQL
+docker compose exec -T -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql mysql -uroot <<SQL
 CREATE USER IF NOT EXISTS '${USER_SQL}'@'%' IDENTIFIED BY '${PASS_SQL}';
 ALTER USER '${USER_SQL}'@'%' IDENTIFIED BY '${PASS_SQL}';
-GRANT ALL PRIVILEGES ON zchat.* TO '${USER_SQL}'@'%';
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${USER_SQL}'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON zchat.* TO '${USER_SQL}'@'%';
 FLUSH PRIVILEGES;
 SQL

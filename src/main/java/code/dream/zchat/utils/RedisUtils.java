@@ -160,12 +160,33 @@ public class RedisUtils {
                 String.valueOf(24 * 60 * 60), String.valueOf(TOKEN_EXPIRE_TIME));
     }
 
+    // 心跳值格式为 generation:connectionId:token，旧连接迟到的写入不能覆盖新连接
+    private static final DefaultRedisScript<Long> SAVE_HEARTBEAT_IF_NEWER_SCRIPT = new DefaultRedisScript<>(
+            "local current = redis.call('get', KEYS[1]); "
+                    + "local newGen = tonumber(ARGV[2]); "
+                    + "if current then local currentGen = tonumber(string.match(current, '^(%d+):')); "
+                    + "if currentGen and newGen and currentGen > newGen then return 0 end end; "
+                    + "redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[3]); return 1",
+            Long.class);
+
+    private static final DefaultRedisScript<Long> REMOVE_HEARTBEAT_IF_TOKEN_MATCHES_SCRIPT = new DefaultRedisScript<>(
+            "local current = redis.call('get', KEYS[1]); "
+                    + "if not current then return 0 end; "
+                    + "local first = string.find(current, ':', 1, true); "
+                    + "if not first then return 0 end; "
+                    + "local second = string.find(current, ':', first + 1, true); "
+                    + "if not second then return 0 end; "
+                    + "if string.sub(current, second + 1) == ARGV[1] then redis.call('del', KEYS[1]); return 1 end; "
+                    + "return 0",
+            Long.class);
+
     /**
-     * 保存心跳
-     * @param userId 用户id
+     * 保存心跳；仅当新连接代次不旧于 Redis 中的心跳时才覆盖
      */
-    public void saveHeartbeat(String userId) {
-        redisTemplate.opsForValue().set(HEARTBEAT_KEY + userId, String.valueOf(System.currentTimeMillis()), HEARTBEAT_EXPIRE_TIME, TimeUnit.SECONDS);
+    public void saveHeartbeat(String userId, String heartbeatValue, long generation) {
+        redisTemplate.execute(SAVE_HEARTBEAT_IF_NEWER_SCRIPT,
+                List.of(HEARTBEAT_KEY + userId), heartbeatValue,
+                String.valueOf(generation), String.valueOf(HEARTBEAT_EXPIRE_TIME));
     }
 
     /**
@@ -174,6 +195,25 @@ public class RedisUtils {
      */
     public void removeHeartbeat(String userId) {
         redisTemplate.delete(HEARTBEAT_KEY + userId);
+    }
+
+    /**
+     * 仅当心跳仍属于指定连接时删除，避免旧连接清理误删新连接的心跳
+     */
+    public boolean removeHeartbeatIfMatches(String userId, String expectedValue) {
+        return removeKeyIfValueMatches(HEARTBEAT_KEY + userId, expectedValue);
+    }
+
+    /**
+     * 无活动连接时按旧 token 条件删除心跳，不能删掉已经重新登录的新 token 心跳
+     */
+    public boolean removeHeartbeatIfTokenMatches(String userId, String expectedToken) {
+        if (StringTools.isEmpty(userId) || StringTools.isEmpty(expectedToken)) {
+            return false;
+        }
+        Long removed = redisTemplate.execute(REMOVE_HEARTBEAT_IF_TOKEN_MATCHES_SCRIPT,
+                List.of(HEARTBEAT_KEY + userId), expectedToken);
+        return removed != null && removed > 0;
     }
 
     /**
@@ -238,11 +278,15 @@ public class RedisUtils {
     }
 
     public boolean removeLoginLockIfValue(String userId, String expectedValue) {
+        return removeKeyIfValueMatches(LOGIN_LOCK_KEY + userId, expectedValue);
+    }
+
+    public boolean removeKeyIfValueMatches(String key, String expectedValue) {
         if (expectedValue == null) {
             return false;
         }
         Long removed = redisTemplate.execute(REMOVE_KEY_IF_VALUE_MATCHES_SCRIPT,
-                List.of(LOGIN_LOCK_KEY + userId), expectedValue);
+                List.of(key), expectedValue);
         return removed != null && removed > 0;
     }
 

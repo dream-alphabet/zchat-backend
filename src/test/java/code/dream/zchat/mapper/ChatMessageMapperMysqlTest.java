@@ -39,7 +39,8 @@ class ChatMessageMapperMysqlTest {
         Configuration configuration = new Configuration(
                 new Environment("test", new JdbcTransactionFactory(), dataSource));
         configuration.setMapUnderscoreToCamelCase(true);
-        for (String mapperXml : List.of("mapper/ChatMessageMapper.xml", "mapper/ChatSessionUserMapper.xml")) {
+        for (String mapperXml : List.of("mapper/ChatMessageMapper.xml", "mapper/ChatSessionUserMapper.xml",
+                "mapper/UserContactApplyMapper.xml")) {
             try (InputStream in = Resources.getResourceAsStream(mapperXml)) {
                 new XMLMapperBuilder(in, configuration, mapperXml, configuration.getSqlFragments()).parse();
             }
@@ -95,6 +96,16 @@ class ChatMessageMapperMysqlTest {
                 assertThat(queryClearTime(conn, "T_U1", "T_U3")).isEqualTo(500L);
                 sessionUserMapper.clearSessionUser("T_U1", "T_U3", 700L);
                 assertThat(queryClearTime(conn, "T_U1", "T_U3")).isEqualTo(700L);
+
+                // 好友申请游标覆盖已统计过的申请，即使 apply_time > lastOffTime 也不能重复返回
+                UserContactApplyMapper applyMapper = session.getMapper(UserContactApplyMapper.class);
+                UnreadCountDO firstApply = applyMapper.getUnreadCountWithCursor("T_APPLY_USER", 500L, null);
+                assertThat(firstApply).isNotNull();
+                assertThat(firstApply.getUnreadCount()).isEqualTo(1);
+                assertThat(firstApply.getLastMessageId()).isNotNull();
+                UnreadCountDO afterCursor = applyMapper.getUnreadCountWithCursor(
+                        "T_APPLY_USER", 500L, firstApply.getLastMessageId());
+                assertThat(afterCursor == null ? 0 : afterCursor.getUnreadCount()).isZero();
             } finally {
                 // 测试数据是用 JDBC 直接插入的，MyBatis 没标记 dirty，必须用连接显式回滚
                 conn.rollback();
@@ -121,6 +132,7 @@ class ChatMessageMapperMysqlTest {
             st.executeUpdate("delete from chat_session_user where user_id in ('T_U1','T_U2') and session_id in ('ts1','tg1','t_deleted','t_cleared')");
             st.executeUpdate("delete from chat_session where session_id in ('ts1','tg1','t_deleted','t_cleared')");
             st.executeUpdate("delete from user_contact where user_id = 'T_U1' and contact_id = 'T_G1'");
+            st.executeUpdate("delete from user_contact_apply where receive_user_id = 'T_APPLY_USER'");
         }
     }
 
@@ -159,6 +171,10 @@ class ChatMessageMapperMysqlTest {
         }
         try (PreparedStatement ps = conn.prepareStatement(
                 "insert into user_contact(user_id, contact_id, contact_type, status, create_time, update_time) values ('T_U1','T_G1',1,1,500,500)")) {
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "insert into user_contact_apply(apply_user_id, receive_user_id, contact_type, contact_id, status, apply_info, apply_time) values ('T_APPLY_S','T_APPLY_USER',0,'T_APPLY_C',0,'hi',900)")) {
             ps.executeUpdate();
         }
         String sql = "insert into chat_message(session_id,message_type,message_content,send_user_id,send_time,contact_id,contact_type,file_id,status,data) values (?,?,?,?,?,?,?,?,?,?)";

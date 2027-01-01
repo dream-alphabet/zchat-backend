@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS `chat_message` (
   KEY `send_time` (`send_time`),
   KEY `idx_file_id` (`file_id`),
   KEY `idx_contact_send_time` (`contact_id`,`send_time`),
+  KEY `idx_session_status_message` (`session_id`,`status`,`message_id`,`send_time`),
   UNIQUE KEY `uk_sender_client_msg` (`send_user_id`,`client_msg_id`),
   FULLTEXT KEY `idx_ft_message_content` (`message_content`) /*!50100 WITH PARSER `ngram` */ ,
   FULLTEXT KEY `idx_ft_file_name` (`file_name`) /*!50100 WITH PARSER `ngram` */ 
@@ -121,7 +122,8 @@ CREATE TABLE IF NOT EXISTS `moments_comment` (
   `create_time` datetime(3) NOT NULL DEFAULT (now(3)) COMMENT '发布时间',
   PRIMARY KEY (`id`),
   KEY `parent_id` (`parent_id`),
-  KEY `post_id` (`post_id`)
+  KEY `post_id` (`post_id`),
+  KEY `idx_post_status_time` (`post_id`,`status`,`create_time`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='评论表';
 
 -- 数据导出被取消选择。
@@ -131,7 +133,8 @@ CREATE TABLE IF NOT EXISTS `moments_like` (
   `post_id` int unsigned NOT NULL COMMENT '动态ID',
   `user_id` varchar(50) NOT NULL COMMENT '点赞者ID',
   `create_time` datetime(3) NOT NULL DEFAULT (now(3)) COMMENT '点赞时间',
-  PRIMARY KEY (`post_id`,`user_id`)
+  PRIMARY KEY (`post_id`,`user_id`),
+  KEY `idx_post_time` (`post_id`,`create_time`,`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='朋友圈点赞记录';
 
 -- 数据导出被取消选择。
@@ -163,7 +166,9 @@ CREATE TABLE IF NOT EXISTS `moments_post` (
   `create_time` datetime(3) NOT NULL DEFAULT (now(3)) COMMENT '创建时间(发布时间)',
   PRIMARY KEY (`id`),
   KEY `user_id_create_time` (`user_id`,`create_time`),
-  KEY `idx_create_time` (`create_time`)
+  KEY `idx_create_time` (`create_time`),
+  KEY `idx_status_create_time` (`status`,`create_time`),
+  KEY `idx_user_status_create_time` (`user_id`,`status`,`create_time`)
 ) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='朋友圈动态表';
 
 -- 数据导出被取消选择。

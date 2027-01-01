@@ -139,7 +139,10 @@ class MomentsCommentServiceImplTest {
         child.setStatus(0);
         when(momentsCommentMapper.selectByIdForUpdate(5)).thenReturn(comment);
         when(momentsPostMapper.selectByIdForUpdate(3)).thenReturn(post);
-        when(momentsCommentMapper.selectList(any())).thenReturn(java.util.List.of(child));
+        when(momentsCommentMapper.markDeletedByIds(java.util.List.of(5))).thenReturn(1);
+        when(momentsCommentMapper.selectChildIds(java.util.List.of(5))).thenReturn(java.util.List.of(6));
+        when(momentsCommentMapper.markDeletedByIds(java.util.List.of(6))).thenReturn(1);
+        when(momentsCommentMapper.selectChildIds(java.util.List.of(6))).thenReturn(java.util.List.of());
 
         int deleted = service.deleteComment(5, "U1");
 
@@ -148,7 +151,9 @@ class MomentsCommentServiceImplTest {
         org.mockito.InOrder lockOrder = inOrder(momentsCommentMapper, momentsPostMapper);
         lockOrder.verify(momentsCommentMapper).selectByIdForUpdate(5);
         lockOrder.verify(momentsPostMapper).selectByIdForUpdate(3);
-        verify(momentsCommentMapper).update(any(), any());
+        verify(momentsCommentMapper).markDeletedByIds(java.util.List.of(5));
+        verify(momentsCommentMapper).markDeletedByIds(java.util.List.of(6));
+        verify(momentsCommentMapper, never()).selectList(any());
     }
 
     // 已删除的评论再次删除直接拒绝

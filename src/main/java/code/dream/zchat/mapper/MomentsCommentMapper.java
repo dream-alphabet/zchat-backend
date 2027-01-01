@@ -5,6 +5,7 @@ import code.dream.zchat.entity.res.moments.MomentsPostCountRes;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 
@@ -45,4 +46,22 @@ public interface MomentsCommentMapper extends BaseMapper<MomentsComment> {
             + " GROUP BY post_id"
             + "</script>")
     List<MomentsPostCountRes> countByPostIds(@Param("postIds") List<Integer> postIds);
+
+    /**
+     * 按父评论批量查有效子评论 id，用于分批级联删除，避免整帖评论载入内存
+     */
+    @Select("<script>"
+            + "SELECT id FROM moments_comment WHERE status = 0 AND parent_id IN "
+            + "<foreach collection='parentIds' item='pid' open='(' separator=',' close=')'>#{pid}</foreach>"
+            + "</script>")
+    List<Integer> selectChildIds(@Param("parentIds") List<Integer> parentIds);
+
+    /**
+     * 批量标记评论删除
+     */
+    @Update("<script>"
+            + "UPDATE moments_comment SET status = -1 WHERE status = 0 AND id IN "
+            + "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>"
+            + "</script>")
+    int markDeletedByIds(@Param("ids") List<Integer> ids);
 }

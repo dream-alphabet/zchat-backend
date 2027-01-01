@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -89,7 +90,7 @@ class WebsocketHandlerTest {
         Object reply = channel.readOutbound();
         assertThat(reply).isInstanceOf(TextWebSocketFrame.class);
         assertThat(((TextWebSocketFrame) reply).text()).isEqualTo("heartbeat");
-        verify(redisUtils).saveHeartbeat("U1");
+        verify(channelContextUtils).refreshHeartbeat(channel, "U1");
         channel.finishAndReleaseAll();
     }
 
@@ -103,7 +104,24 @@ class WebsocketHandlerTest {
         channel.writeInbound(new TextWebSocketFrame("heartbeat"));
 
         assertThat(readClose(channel).statusCode()).isEqualTo(4001);
-        verify(redisUtils, never()).saveHeartbeat("U1");
+        verify(channelContextUtils, never()).refreshHeartbeat(any(), anyString());
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void heartbeatsWithinIntervalWriteRedisOnce() {
+        when(redisUtils.getUserInfo("t1")).thenReturn("{\"userId\":\"U1\"}");
+        EmbeddedChannel channel = new EmbeddedChannel(handler);
+        when(channelContextUtils.getUserId(channel)).thenReturn("U1");
+
+        channel.pipeline().fireUserEventTriggered(handshake("/ws", "t1"));
+        channel.writeInbound(new TextWebSocketFrame("heartbeat"));
+        channel.readOutbound();
+        channel.writeInbound(new TextWebSocketFrame("heartbeat"));
+        channel.readOutbound();
+
+        verify(channelContextUtils, times(1)).refreshHeartbeat(channel, "U1");
+        verify(channelContextUtils, times(2)).markChannelActive(channel);
         channel.finishAndReleaseAll();
     }
 }

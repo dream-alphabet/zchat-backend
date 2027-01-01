@@ -23,20 +23,11 @@ public interface MomentsPostMapper extends BaseMapper<MomentsPost> {
             @Param("limit") int limit
     );
 
-    long getTimelineCount(
-            @Param("currentUserId") String currentUserId
-    );
-
     List<MomentsTimelineRes> getUserTimeline(
             @Param("targetUserId") String targetUserId,
             @Param("currentUserId") String currentUserId,
             @Param("offset") long offset,
             @Param("limit") int limit
-    );
-
-    long getUserTimelineCount(
-            @Param("targetUserId") String targetUserId,
-            @Param("currentUserId") String currentUserId
     );
 
     /**

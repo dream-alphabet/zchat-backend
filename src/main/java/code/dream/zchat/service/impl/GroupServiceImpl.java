@@ -292,6 +292,8 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         // 更新会话lastMessage
         LambdaUpdateWrapper<ChatSession> updateSessionWrapper = new LambdaUpdateWrapper<>();
         updateSessionWrapper.eq(ChatSession::getSessionId, sessionId);
+        updateSessionWrapper.and(w -> w.isNull(ChatSession::getLastReceiveTime)
+                .or().le(ChatSession::getLastReceiveTime, now));
         updateSessionWrapper.set(ChatSession::getLastMessage, messageContent);
         updateSessionWrapper.set(ChatSession::getLastReceiveTime, now);
         chatSessionMapper.update(updateSessionWrapper);

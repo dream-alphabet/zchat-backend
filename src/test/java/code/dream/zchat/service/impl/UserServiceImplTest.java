@@ -188,6 +188,7 @@ class UserServiceImplTest {
         verify(redisUtils).removeUserToken("U1");
         verify(channelContextUtils).kickOldChannel("U1");
         verify(redisUtils).refreshToken(user, res.getToken());
+        verify(redisUtils).removeLoginLockIfValue("U1", res.getToken());
     }
 
     // 个性签名按 Unicode 字符计数，101 个 emoji 只有 101 字，不能被 UTF-16 长度误拒

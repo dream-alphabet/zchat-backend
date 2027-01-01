@@ -217,14 +217,13 @@ class MomentsPostServiceImplTest {
         verify(momentsPostMapper, never()).insert(any(MomentsPost.class));
     }
 
-    // 时间线一次批量查询点赞/评论并返回总数，不再按动态逐条查库
+    // 时间线一次批量查询点赞/评论并返回 hasMore，不再按动态逐条查库
     @Test
-    void timelineLoadsBatchWithTotals() {
+    void timelineLoadsBatchWithHasMore() {
         MomentsTimelineRes post = new MomentsTimelineRes();
         post.setPostId(1);
         post.setUserId("U1");
-        when(momentsPostMapper.getTimeline("U1", 0, 10)).thenReturn(new java.util.ArrayList<>(List.of(post)));
-        when(momentsPostMapper.getTimelineCount("U1")).thenReturn(1L);
+        when(momentsPostMapper.getTimeline("U1", 0, 11)).thenReturn(new java.util.ArrayList<>(List.of(post)));
         when(momentsMediaMapper.selectList(any())).thenReturn(List.of());
         MomentsLike like = new MomentsLike();
         like.setPostId(1);
@@ -254,8 +253,34 @@ class MomentsPostServiceImplTest {
         assertThat(got.getLikeCount()).isEqualTo(500L);
         assertThat(got.getCommentCount()).isEqualTo(80L);
         assertThat(got.getLiked()).isTrue();
+        assertThat(res.getHasMore()).isFalse();
         verify(momentsLikeMapper, times(1)).selectTimelineLikes(anyList(), anyInt());
         verify(momentsCommentMapper, times(1)).selectTimelineComments(anyList(), anyInt());
+    }
+
+    // 多取一条判断还有下一页，返回列表截断到 pageSize
+    @Test
+    void timelineUsesExtraRowForHasMore() {
+        List<MomentsTimelineRes> fetched = new java.util.ArrayList<>();
+        for (int i = 1; i <= 11; i++) {
+            MomentsTimelineRes post = new MomentsTimelineRes();
+            post.setPostId(i);
+            post.setUserId("U1");
+            fetched.add(post);
+        }
+        when(momentsPostMapper.getTimeline("U1", 0, 11)).thenReturn(fetched);
+        when(momentsMediaMapper.selectList(any())).thenReturn(List.of());
+        when(momentsLikeMapper.selectTimelineLikes(anyList(), anyInt())).thenReturn(List.of());
+        when(momentsCommentMapper.selectTimelineComments(anyList(), anyInt())).thenReturn(List.of());
+        when(momentsLikeMapper.countByPostIds(anyList())).thenReturn(List.of());
+        when(momentsCommentMapper.countByPostIds(anyList())).thenReturn(List.of());
+        when(momentsLikeMapper.selectList(any())).thenReturn(List.of());
+
+        PageRes<MomentsTimelineRes> res = service.getTimeline(1, 10);
+
+        assertThat(res.getList()).hasSize(10);
+        assertThat(res.getHasMore()).isTrue();
+        assertThat(res.getPages()).isEqualTo(2L);
     }
 
     // 朋友圈只支持图片，其他文件类型拒绝

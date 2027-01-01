@@ -44,6 +44,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 
 import java.util.List;
@@ -506,6 +507,32 @@ class ChatSessionServiceImplTest {
         assertThat(cn.hutool.json.JSONUtil.parseObj(captor.getValue().getData()).getInt("fileAccessVerified"))
                 .isEqualTo(1);
         verify(channelContextUtils).sendChatMessage(any());
+    }
+
+    // 直接发送名片/聊天记录给机器人也要触发“不支持类型”提示
+    @Test
+    void directCardAndChatRecordToRobotTriggerReply() {
+        mockFriendAndSession("U1", "URobot");
+        IAiRobotService aiRobotService = mock(IAiRobotService.class);
+        when(aiRobotServiceProvider.getIfAvailable()).thenReturn(aiRobotService);
+        String sessionId = userSessionId("U1", "URobot");
+
+        SendMsgReq cardReq = new SendMsgReq();
+        cardReq.setContactId("URobot");
+        cardReq.setContactType(0);
+        cardReq.setMessageType(MessageTypeEnum.PERSONAL_CARD.getType());
+        cardReq.setMessageContent("[个人名片]");
+        cardReq.setData("{\"userId\":\"U2\"}");
+        service.sendMessage(cardReq, "U1");
+
+        SendMsgReq recordReq = chatRecordReq("{\"messages\":[{\"messageType\":0,\"messageContent\":\"hi\"}]}");
+        recordReq.setContactId("URobot");
+        service.sendMessage(recordReq, "U1");
+
+        verify(aiRobotService).triggerReply(eq(sessionId), eq("U1"),
+                eq(MessageTypeEnum.PERSONAL_CARD.getType()), isNull(), eq("[个人名片]"), isNull(), isNull());
+        verify(aiRobotService).triggerReply(eq(sessionId), eq("U1"),
+                eq(MessageTypeEnum.CHAT_RECORD.getType()), isNull(), eq("[1条聊天记录]"), isNull(), isNull());
     }
 
     // 合并转发里嵌套的聊天记录快照，内层 fileId 也要校验并写入快照文件关系表

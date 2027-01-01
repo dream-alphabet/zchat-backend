@@ -48,6 +48,20 @@ public class ChannelContextUtils {
     private static final AttributeKey<Boolean> LOGOUT_CLOSED = AttributeKey.newInstance("logoutClosed");
     // 连接最后一次收到客户端消息/心跳的时间，用于新登录踢掉失联连接时确定真实下线时间
     private static final AttributeKey<Long> LAST_ACTIVE_AT = AttributeKey.newInstance("lastActiveAt");
+    // 单个连接的标识，心跳按它做条件删除，旧连接清理不能删掉新连接心跳
+    private static final AttributeKey<String> CONNECTION_ID = AttributeKey.newInstance("connectionId");
+    // 连接加入映射表时分配的递增代次，旧连接迟到的 Redis 写入不能覆盖新连接心跳
+    private static final AttributeKey<Long> HEARTBEAT_GEN = AttributeKey.newInstance("heartbeatGeneration");
+    private static final java.util.concurrent.atomic.AtomicLong HEARTBEAT_SEQUENCE =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    // 代次基于时间戳，重启或换实例后仍大于 Redis 里旧连接的心跳代次；进程内重复/时钟回拨时继续递增
+    private static long nextHeartbeatGeneration() {
+        return HEARTBEAT_SEQUENCE.updateAndGet(prev -> {
+            long candidate = System.currentTimeMillis() * 1000L;
+            return candidate > prev ? candidate : prev + 1L;
+        });
+    }
     /**
      * 用户id与channel的映射关系
      */
@@ -78,6 +92,42 @@ public class ChannelContextUtils {
                     },
                     // 队列满时直接拒绝，由 addChannel 关闭连接让客户端重连，禁止在 Netty IO 线程跑 DB 初始化
                     new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    // 离线清理单独排队，断线风暴时不会挤掉新连接初始化，也不在 WebSocket 处理线程执行慢 IO
+    private static final java.util.concurrent.ScheduledExecutorService CLEANUP_RETRY =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "ws-cleanup-retry");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final java.util.concurrent.ExecutorService CLEANUP_EXECUTOR =
+            new java.util.concurrent.ThreadPoolExecutor(
+                    2, 4, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(200),
+                    r -> {
+                        Thread t = new Thread(r, "ws-cleanup");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    (r, executor) -> {
+                        if (executor.isShutdown()) {
+                            return;
+                        }
+                        log.warn("离线清理队列已满，稍后重试, active: {}, queue: {}",
+                                executor.getActiveCount(), executor.getQueue().size());
+                        scheduleCleanupRetry(r);
+                    });
+
+    private static void scheduleCleanupRetry(Runnable task) {
+        try {
+            CLEANUP_RETRY.schedule(() -> {
+                if (!CLEANUP_EXECUTOR.isShutdown()) {
+                    CLEANUP_EXECUTOR.execute(task);
+                }
+            }, 200, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            // 应用关闭中，不再把清理任务拖到关闭之后
+        }
+    }
 
     private final RedisUtils redisUtils;
     private final UserMapper userMapper;
@@ -100,13 +150,23 @@ public class ChannelContextUtils {
         // 设置连接的用户id
         channel.attr(USER_ID).set(userId);
         channel.attr(LAST_ACTIVE_AT).set(System.currentTimeMillis());
+        if (StringTools.isEmpty(channel.attr(CONNECTION_ID).get())) {
+            channel.attr(CONNECTION_ID).set(java.util.UUID.randomUUID().toString());
+        }
         // 将用户id与channel的映射关系存入map中（同一用户重连时关闭旧连接，避免旧连接关闭时误删新连接）
         Channel oldChannel;
         synchronized (userLock(userId)) {
             oldChannel = USER_CHANNELS.put(userId, channel);
+            channel.attr(HEARTBEAT_GEN).set(nextHeartbeatGeneration());
         }
         if (oldChannel != null && oldChannel != channel && oldChannel.isActive()) {
             oldChannel.close();
+        }
+        // 心跳写入不再放在异步初始化里，避免旧连接晚到的初始化覆盖新连接心跳
+        try {
+            redisUtils.saveHeartbeat(userId, heartbeatValue(channel), ensureHeartbeatGeneration(channel));
+        } catch (Exception e) {
+            log.error("保存用户心跳失败, userId: {}", userId, e);
         }
         // 群加载、最后登录时间、未读统计涉及多次 DB/Redis 查询，异步执行
         try {
@@ -131,13 +191,34 @@ public class ChannelContextUtils {
         return channel.isActive() && USER_CHANNELS.get(userId) == channel;
     }
 
-    private void cleanupHeartbeatAfterEarlyExit(String userId) {
-        // 仅当没有新连接接管时才清理心跳，避免清掉重连新连接的在线状态
-        synchronized (userLock(userId)) {
-            if (USER_CHANNELS.get(userId) == null) {
-                redisUtils.removeHeartbeat(userId);
-            }
+    private long ensureHeartbeatGeneration(Channel channel) {
+        Long generation = channel.attr(HEARTBEAT_GEN).get();
+        if (generation == null) {
+            generation = nextHeartbeatGeneration();
+            channel.attr(HEARTBEAT_GEN).set(generation);
         }
+        return generation;
+    }
+
+    // 心跳值包含代次、连接 id 和 token：旧连接迟到写入不覆盖新连接，退登可按 token 条件清理
+    private String heartbeatValue(Channel channel) {
+        if (channel == null) {
+            return null;
+        }
+        String connectionId = channel.attr(CONNECTION_ID).get();
+        if (StringTools.isEmpty(connectionId)) {
+            connectionId = java.util.UUID.randomUUID().toString();
+            channel.attr(CONNECTION_ID).set(connectionId);
+        }
+        String token = channel.attr(AUTH_TOKEN).get();
+        return ensureHeartbeatGeneration(channel) + ":" + connectionId + ":" + (token == null ? "" : token);
+    }
+
+    /**
+     * 刷新连接心跳，按连接标识写入，供离线清理做条件删除
+     */
+    public void refreshHeartbeat(Channel channel, String userId) {
+        redisUtils.saveHeartbeat(userId, heartbeatValue(channel), ensureHeartbeatGeneration(channel));
     }
 
     // 客户端有效消息/心跳到达时刷新连接活跃时间
@@ -149,7 +230,7 @@ public class ChannelContextUtils {
         channel.attr(AUTH_TOKEN).set(token);
     }
 
-    // 异步初始化：加载群推送组、保存心跳、推送未读数量
+    // 异步初始化：加载群推送组、更新最后登录时间；心跳已在 addChannel 时写入
     private void initChannel(String userId, Channel channel) {
         if (!isCurrentChannel(userId, channel)) {
             return;
@@ -176,12 +257,6 @@ public class ChannelContextUtils {
                 if (!activeGroupsNow.contains(groupId)) {
                     removeFromGroup(userId, groupId);
                 }
-            }
-            // 保存心跳；若期间连接已被替换/关闭，后面的复查会清掉心跳
-            redisUtils.saveHeartbeat(userId);
-            if (!isCurrentChannel(userId, channel)) {
-                cleanupHeartbeatAfterEarlyExit(userId);
-                return;
             }
             // 更新用户最后一次登录时间
             User updateUser = new User();
@@ -210,17 +285,21 @@ public class ChannelContextUtils {
 
     // groupVerified=true 时调用方已确认群仍正常，跳过状态查询（initChannel 里批量加群复用）
     private void addToGroup(String userId, String groupId, boolean groupVerified) {
+        // 群状态查询不放在用户锁里，避免数据库抖动阻塞 Netty 连接线程
+        if (!groupVerified) {
+            Channel current = USER_CHANNELS.get(userId);
+            if (current == null || !current.isActive()) {
+                return;
+            }
+            Group group = groupMapper.selectById(groupId);
+            if (group == null || !GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+                return;
+            }
+        }
         synchronized (userLock(userId)) {
             Channel channel = USER_CHANNELS.get(userId);
             if (channel == null || !channel.isActive()) {
                 return;
-            }
-            // 群解散后迟到的异步初始化/加群回调不能再把 channel 加回推送组
-            if (!groupVerified) {
-                Group group = groupMapper.selectById(groupId);
-                if (group == null || !GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
-                    return;
-                }
             }
             // 在同一 key 的原子 compute 内创建组并添加 channel，避免与空组清理并发互删
             GROUP_CHANNELS.compute(groupId, (k, existing) -> {
@@ -273,8 +352,10 @@ public class ChannelContextUtils {
     }
 
     private void closeCurrentChannel(String userId, boolean explicitLogout, String requiredToken) {
+        Channel channel;
+        Long offlineTime = null;
         synchronized (userLock(userId)) {
-            Channel channel = USER_CHANNELS.get(userId);
+            channel = USER_CHANNELS.get(userId);
             if (channel != null) {
                 // 迟到的旧 token 退出不能关闭新登录建立的连接
                 if (requiredToken != null && !requiredToken.equals(channel.attr(AUTH_TOKEN).get())) {
@@ -287,17 +368,26 @@ public class ChannelContextUtils {
                         .addListener(ChannelFutureListener.CLOSE);
                 // 已有明确退出时间时不能再次覆盖；新登录踢旧连接用旧连接最后活跃时间
                 if (alreadyClosed == null) {
-                    Long offlineTime = explicitLogout
+                    offlineTime = explicitLogout
                             ? System.currentTimeMillis() : channel.attr(LAST_ACTIVE_AT).get();
-                    if (offlineTime != null) {
-                        User updateLogout = new User();
-                        updateLogout.setUserId(userId);
-                        updateLogout.setLastOffTime(offlineTime);
-                        userMapper.updateById(updateLogout);
-                    }
                 }
             }
-            redisUtils.removeHeartbeat(userId);
+        }
+        if (offlineTime != null) {
+            User updateLogout = new User();
+            updateLogout.setUserId(userId);
+            updateLogout.setLastOffTime(offlineTime);
+            userMapper.updateById(updateLogout);
+        }
+        if (channel != null) {
+            String heartbeatValue = heartbeatValue(channel);
+            if (StringTools.isEmpty(heartbeatValue)) {
+                redisUtils.removeHeartbeat(userId);
+            } else {
+                redisUtils.removeHeartbeatIfMatches(userId, heartbeatValue);
+            }
+        } else if (!StringTools.isEmpty(requiredToken)) {
+            redisUtils.removeHeartbeatIfTokenMatches(userId, requiredToken);
         }
     }
 
@@ -322,7 +412,6 @@ public class ChannelContextUtils {
             return;
         }
         boolean offline;
-        String rtcLockSnapshot = null;
         java.util.Set<String> groupIds = null;
         synchronized (userLock(userId)) {
             // 将用户id与channel的映射关系从map中移除（仅当仍是当前连接时才移除，避免误删新连接）
@@ -332,20 +421,6 @@ public class ChannelContextUtils {
             }
             // 已有新连接接管时，旧连接的清理逻辑不能影响新连接的心跳和下线时间
             offline = USER_CHANNELS.get(userId) == null;
-            if (offline) {
-                // 心跳删除留在锁内，避免与重连连接的保存/清理交错留下脏心跳
-                log.info("删除心跳: {}", userId);
-                redisUtils.removeHeartbeat(userId);
-                // logout 已记录退出时间时，关闭回调不能覆盖，否则退出后到达的消息会被当成已读
-                if (channel.attr(LOGOUT_CLOSED).get() == null) {
-                    User updateOffline = new User();
-                    updateOffline.setUserId(userId);
-                    updateOffline.setLastOffTime(System.currentTimeMillis());
-                    userMapper.updateById(updateOffline);
-                }
-                // 在锁内快照旧通话锁：新连接无法插入 USER_CHANNELS，之后再按此快照比较删除
-                rtcLockSnapshot = redisUtils.getRtcLock(userId);
-            }
             // 只有 offline 才删 CHANNEL_GROUPS 条目，避免旧连接清理把新连接刚加入的群记录删掉；
             // 非 offline 时旧连接已被新连接替换，CHANNEL_GROUPS 属于新连接，不动它
             if (offline) {
@@ -365,8 +440,35 @@ public class ChannelContextUtils {
                 }
             }
         }
-        if (!offline) {
+        if (!offline) return;
+        // 下线时间取实际断开时刻，清理任务排队/重试延迟不能把期间收到的消息算成已读
+        long offlineAt = System.currentTimeMillis();
+        // 断线清理中的 DB/Redis 写操作放到有界线程池，避免阻塞 Netty IO 线程
+        CLEANUP_EXECUTOR.execute(() -> cleanupOfflineChannel(userId, channel, offlineAt));
+    }
+
+    private void cleanupOfflineChannel(String userId, Channel channel, long offlineAt) {
+        if (USER_CHANNELS.get(userId) != null) {
             return;
+        }
+        // 锁只保护内存映射；Redis 读取放在锁外，读取后再确认是否有新连接接管
+        String rtcLockSnapshot = redisUtils.getRtcLock(userId);
+        if (USER_CHANNELS.get(userId) != null) {
+            return;
+        }
+        log.info("删除心跳: {}", userId);
+        String heartbeatValue = heartbeatValue(channel);
+        if (StringTools.isEmpty(heartbeatValue)) {
+            redisUtils.removeHeartbeat(userId);
+        } else {
+            redisUtils.removeHeartbeatIfMatches(userId, heartbeatValue);
+        }
+        // logout 已记录退出时间时，关闭回调不能覆盖，否则退出后到达的消息会被当成已读
+        if (channel.attr(LOGOUT_CLOSED).get() == null) {
+            User updateOffline = new User();
+            updateOffline.setUserId(userId);
+            updateOffline.setLastOffTime(offlineAt);
+            userMapper.updateById(updateOffline);
         }
         // 按旧连接快照比较删除通话锁：既不会误删重连后的新通话锁，也不会因重连跳过而遗留旧锁
         if (StringTools.isEmpty(rtcLockSnapshot)) {

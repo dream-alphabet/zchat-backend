@@ -239,24 +239,33 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         String currentUserId = currUser.getUserId();
 
         // 好友与权限过滤在 SQL 内完成（见 MomentsPostMapper.getTimeline），避免好友数过多时 IN 参数膨胀或截断
-        // SQL层已做可见性过滤，直接用标准分页（long 防止大页码 int 溢出）
+        // SQL层已做可见性过滤；多取一条判断是否还有下一页，避免每页都做带 JSON 条件的全量 COUNT
         long offset = (long) (page - 1) * pageSize;
-        List<MomentsTimelineRes> postList = baseMapper.getTimeline(currentUserId, offset, pageSize);
-
-        // 查询总数（同样条件）
-        long total = baseMapper.getTimelineCount(currentUserId);
+        List<MomentsTimelineRes> fetched = baseMapper.getTimeline(currentUserId, offset, pageSize + 1);
+        boolean hasMore = fetched != null && fetched.size() > pageSize;
+        List<MomentsTimelineRes> postList = trimTimelinePage(fetched, pageSize);
 
         // 为每条动态批量加载媒体、点赞、评论
         fillPostDetailsBatch(postList, currentUserId);
-        return buildPageRes(postList, total, pageSize);
+        return buildTimelinePage(postList, page, hasMore);
     }
 
-    // 组装分页响应
-    private PageRes<MomentsTimelineRes> buildPageRes(List<MomentsTimelineRes> postList, long total, int pageSize) {
+    private List<MomentsTimelineRes> trimTimelinePage(List<MomentsTimelineRes> fetched, int pageSize) {
+        if (fetched == null || fetched.isEmpty()) {
+            return List.of();
+        }
+        if (fetched.size() <= pageSize) {
+            return fetched;
+        }
+        return new ArrayList<>(fetched.subList(0, pageSize));
+    }
+
+    // 时间线不再精确统计总数；pages 只为兼容旧客户端的是否还有下一页判断
+    private PageRes<MomentsTimelineRes> buildTimelinePage(List<MomentsTimelineRes> postList, int page, boolean hasMore) {
         PageRes<MomentsTimelineRes> res = new PageRes<>();
         res.setList(postList);
-        res.setTotal(total);
-        res.setPages((total + pageSize - 1) / pageSize);
+        res.setHasMore(hasMore);
+        res.setPages(hasMore ? (long) page + 1 : page);
         return res;
     }
 
@@ -280,11 +289,13 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         }
 
         long offset = (long) (page - 1) * pageSize;
-        List<MomentsTimelineRes> postList = baseMapper.getUserTimeline(targetUserId, currentUserId, offset, pageSize);
-        long total = baseMapper.getUserTimelineCount(targetUserId, currentUserId);
+        List<MomentsTimelineRes> fetched =
+                baseMapper.getUserTimeline(targetUserId, currentUserId, offset, pageSize + 1);
+        boolean hasMore = fetched != null && fetched.size() > pageSize;
+        List<MomentsTimelineRes> postList = trimTimelinePage(fetched, pageSize);
 
         fillPostDetailsBatch(postList, currentUserId);
-        return buildPageRes(postList, total, pageSize);
+        return buildTimelinePage(postList, page, hasMore);
     }
 
     @Override
@@ -304,6 +315,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         res.setList(List.of());
         res.setTotal(0);
         res.setPages(0);
+        res.setHasMore(false);
         return res;
     }
 

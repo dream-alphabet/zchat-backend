@@ -599,6 +599,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             }
             LambdaUpdateWrapper<ChatSession> updateWrapper = new LambdaUpdateWrapper<>();
             updateWrapper.eq(ChatSession::getSessionId, sessionId);
+            updateWrapper.and(w -> w.isNull(ChatSession::getLastReceiveTime)
+                    .or().le(ChatSession::getLastReceiveTime, now));
             updateWrapper.set(ChatSession::getLastMessage, lastMessage);
             updateWrapper.set(ChatSession::getLastReceiveTime, now);
             chatSessionMapper.update(updateWrapper);
@@ -696,7 +698,9 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                                     ChatMessage chatMessage, String messageContent) {
         if (contactTypeEnum == UserContactTypeEnum.USER && ROBOT_USER_ID.equals(contactId)
                 && (messageTypeEnum == MessageTypeEnum.TEXT || messageTypeEnum == MessageTypeEnum.FILE
-                        || messageTypeEnum == MessageTypeEnum.VOICE)) {
+                        || messageTypeEnum == MessageTypeEnum.VOICE
+                        || messageTypeEnum == MessageTypeEnum.PERSONAL_CARD
+                        || messageTypeEnum == MessageTypeEnum.CHAT_RECORD)) {
             IAiRobotService aiRobotService = aiRobotServiceProvider.getIfAvailable();
             if (aiRobotService != null) {
                 aiRobotService.triggerReply(sessionId, senderUserId, messageType, chatMessage.getFileType(),

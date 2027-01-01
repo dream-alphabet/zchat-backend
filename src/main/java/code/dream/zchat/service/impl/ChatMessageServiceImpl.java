@@ -156,6 +156,11 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
     public void recall(Long messageId) {
         // 检查是不是当前用户发送的
         User user = UserContextUtils.getUser();
+        // 先锁源消息行，与并发转发/重复撤回串行
+        ChatMessage locked = chatMessageMapper.selectByIdForUpdate(messageId);
+        if (locked == null) {
+            throw new AppException("消息不存在");
+        }
         // 检查消息是否存在和消息类型
         ChatMessageRes message = chatMessageMapper.selectChatMessageById(messageId, user.getUserId());
         if (message == null) {
@@ -228,7 +233,8 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             LambdaUpdateWrapper<ChatSession> updateSessionWrapper = new LambdaUpdateWrapper<>();
             updateSessionWrapper.eq(ChatSession::getSessionId, message.getSessionId());
             // 与并发发送抢同一行时，只有本消息仍不早于当前最新消息才允许覆盖会话摘要
-            updateSessionWrapper.le(ChatSession::getLastReceiveTime, message.getSendTime());
+            updateSessionWrapper.and(w -> w.isNull(ChatSession::getLastReceiveTime)
+                    .or().le(ChatSession::getLastReceiveTime, message.getSendTime()));
             updateSessionWrapper.set(ChatSession::getLastMessage, message.getSendUserNickname() + "撤回了一条消息");
             // 不把时间推到 now：已清空会话的用户按 clear_time <= last_receive_time 过滤，撤回旧消息不应让会话重新出现
             updateSessionWrapper.set(ChatSession::getLastReceiveTime, message.getSendTime());
@@ -239,7 +245,8 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
     @Override
     @Transactional
     public ChatMessageRes share(ShareMsgReq shareMsgReq) {
-        ChatMessage message = getById(shareMsgReq.getMessageId());
+        // 与撤回串行，避免把撤回前的旧内容复制到新会话
+        ChatMessage message = chatMessageMapper.selectByIdForUpdate(shareMsgReq.getMessageId());
         // 参数校验
         if (message == null) {
             throw new AppException("消息不存在");
@@ -369,6 +376,8 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         chatMessageMetricsCollector.recordChatMessage(message);
         LambdaUpdateWrapper<ChatSession> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.eq(ChatSession::getSessionId, sessionId);
+        updateWrapper.and(w -> w.isNull(ChatSession::getLastReceiveTime)
+                .or().le(ChatSession::getLastReceiveTime, now));
         updateWrapper.set(ChatSession::getLastMessage, lastMessage);
         updateWrapper.set(ChatSession::getLastReceiveTime, now);
         chatSessionMapper.update(updateWrapper);
@@ -395,7 +404,9 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         }
         MessageTypeEnum messageTypeEnum = MessageTypeEnum.getByType(message.getMessageType());
         if (messageTypeEnum != MessageTypeEnum.TEXT && messageTypeEnum != MessageTypeEnum.FILE
-                && messageTypeEnum != MessageTypeEnum.VOICE) {
+                && messageTypeEnum != MessageTypeEnum.VOICE
+                && messageTypeEnum != MessageTypeEnum.PERSONAL_CARD
+                && messageTypeEnum != MessageTypeEnum.CHAT_RECORD) {
             return;
         }
         IAiRobotService aiRobotService = aiRobotServiceProvider.getIfAvailable();

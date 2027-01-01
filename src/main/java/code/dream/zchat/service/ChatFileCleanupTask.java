@@ -32,7 +32,7 @@ public class ChatFileCleanupTask {
     // 单次最多处理 100 批，避免极端情况下长时间占用数据库
     private static final int MAX_BATCHES = 100;
     // 文件名匹配模式：{id}.{ext} 或 {id}_cover.jpg
-    private static final Pattern FILE_NAME_PATTERN = Pattern.compile("^(\\d+)(?:_cover)?\\.[A-Za-z0-9]+$");
+    private static final Pattern FILE_NAME_PATTERN = Pattern.compile("^(\\d+)(?:_cover)?(?:\\.[A-Za-z0-9]+)?$");
     // 上传/封面/头像生成的临时文件：.upload_<uuid>.tmp、.<id>_cover_<uuid>.tmp.jpg 或 .<contactId>_<uuid>.tmp
     private static final Pattern TEMP_FILE_PATTERN = Pattern.compile("^\\.(?:upload_|[A-Za-z0-9]+_).+\\.tmp(?:\\.jpg)?$");
     // 临时文件超过 1 天仍存在视为进程异常退出的残留

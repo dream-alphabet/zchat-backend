@@ -28,6 +28,9 @@ import org.springframework.util.StringUtils;
 public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketFrame> {
     private static final AttributeKey<String> TOKEN = AttributeKey.newInstance("token");
     private static final AttributeKey<Long> TOKEN_CHECK_AT = AttributeKey.newInstance("tokenCheckAt");
+    private static final AttributeKey<Long> HEARTBEAT_WRITE_AT = AttributeKey.newInstance("heartbeatWriteAt");
+    // 心跳 Redis TTL 15s，最多每 10s 续写一次，减少高频消息/心跳帧写 Redis
+    private static final long HEARTBEAT_WRITE_INTERVAL_MS = 10_000L;
     private final ChannelContextUtils channelContextUtils;
     private final RedisUtils redisUtils;
 
@@ -68,8 +71,12 @@ public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketF
         if (!heartbeat) {
             log.debug("接收用户id为{}的消息: {}", userId, message);
         }
-        // 保存心跳，只要用户发送消息
-        redisUtils.saveHeartbeat(userId);
+        // 心跳按时间节流写入，TTL 15s 内至少续写一次
+        Long lastHeartbeatWrite = ctx.channel().attr(HEARTBEAT_WRITE_AT).get();
+        if (lastHeartbeatWrite == null || now - lastHeartbeatWrite >= HEARTBEAT_WRITE_INTERVAL_MS) {
+            channelContextUtils.refreshHeartbeat(ctx.channel(), userId);
+            ctx.channel().attr(HEARTBEAT_WRITE_AT).set(now);
+        }
         channelContextUtils.markChannelActive(ctx.channel());
         // 心跳回执，供客户端检测半开连接
         if (heartbeat) {

@@ -16,6 +16,8 @@ public class PageRes<T> {
     private long pages;
     @Schema(description = "总条数")
     private long total;
+    @Schema(description = "是否还有下一页（时间线分页用它替代精确计数）")
+    private Boolean hasMore;
     @Schema(description = "数据列表")
     private List<T> list;
 
