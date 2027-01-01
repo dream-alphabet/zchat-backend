@@ -117,10 +117,24 @@ class ChatMessageServiceImplTest {
         message.setMessageType(MessageTypeEnum.TEXT.getType());
         message.setMessageContent("hi");
         message.setSendUserId("U1");
+        message.setContactId("U2");
+        message.setContactType(0);
         message.setSendUserNickname("u1");
         message.setSendTime(System.currentTimeMillis());
         message.setStatus(MessageStatusEnum.SENT.getStatus());
         return message;
+    }
+
+    private void mockRecallAccess(String sessionId) {
+        UserContact contact = new UserContact();
+        contact.setUserId("U1");
+        contact.setContactId("U2");
+        contact.setContactType(0);
+        contact.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(contact);
+        ChatSessionUser sessionUser = new ChatSessionUser();
+        sessionUser.setSessionId(sessionId);
+        lenient().when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
     }
 
     // 撤回旧消息不能覆盖会话最新的 lastMessage
@@ -128,6 +142,7 @@ class ChatMessageServiceImplTest {
     void recallOldMessageDoesNotOverwriteLastMessage() {
         when(chatMessageMapper.selectChatMessageById(1L, "U1")).thenReturn(recallableMessage());
         when(chatMessageMapper.countMsgAbove("s1", 1L)).thenReturn(2);
+        mockRecallAccess("s1");
 
         service.recall(1L);
 
@@ -139,6 +154,7 @@ class ChatMessageServiceImplTest {
     void recallLatestMessageUpdatesLastMessage() {
         when(chatMessageMapper.selectChatMessageById(1L, "U1")).thenReturn(recallableMessage());
         when(chatMessageMapper.countMsgAbove("s1", 1L)).thenReturn(0);
+        mockRecallAccess("s1");
 
         service.recall(1L);
 
@@ -156,11 +172,32 @@ class ChatMessageServiceImplTest {
         record.setMessageType(MessageTypeEnum.CHAT_RECORD.getType());
         when(chatMessageMapper.selectChatMessageById(1L, "U1")).thenReturn(record);
         when(chatMessageMapper.selectRecordFileIds(1L)).thenReturn(java.util.List.of(7));
+        mockRecallAccess("s1");
 
         service.recall(1L);
 
         verify(chatMessageMapper).deleteRecordFileByMessageId(1L);
         verify(channelContextUtils).recallMessage(any());
+    }
+
+    // 退群后不能再撤回旧消息改动群历史和会话摘要
+    @Test
+    void recallAfterLeavingGroupRejected() {
+        code.dream.zchat.entity.res.chat.ChatMessageRes message = recallableMessage();
+        message.setContactId("G1");
+        message.setContactType(1);
+        when(chatMessageMapper.selectChatMessageById(1L, "U1")).thenReturn(message);
+        UserContact group = new UserContact();
+        group.setUserId("U1");
+        group.setContactId("G1");
+        group.setContactType(1);
+        group.setStatus(2);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(group);
+
+        assertThatThrownBy(() -> service.recall(1L))
+                .isInstanceOf(AppException.class)
+                .hasMessage("您与对方还不是好友");
+        verify(chatMessageMapper, never()).update(any(), any());
     }
 
     // 通话记录不能转发（接收方会误触发通话页）
@@ -317,6 +354,35 @@ class ChatMessageServiceImplTest {
                 .isInstanceOf(AppException.class)
                 .hasMessage("群聊状态异常");
         verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    // 事务内转发到群先锁定目标群行，避免与解散并发
+    @Test
+    void shareToGroupLocksGroupRowInActiveTransaction() {
+        when(chatMessageMapper.selectById(1L)).thenReturn(sentMessage());
+        UserContact targetContact = new UserContact();
+        targetContact.setUserId("U1");
+        targetContact.setContactId("G1");
+        targetContact.setContactType(1);
+        targetContact.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(targetContact);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupName("测试群");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        ChatSessionUser sessionUser = new ChatSessionUser();
+        sessionUser.setSessionId("g1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
+        org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            service.share(req("G1", 1));
+
+            verify(groupMapper).selectByIdForUpdate("G1");
+            verify(groupMapper, never()).selectById("G1");
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
     }
 
     private void mockShareToGroup(String groupNickname) {

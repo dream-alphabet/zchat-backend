@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 
 /**
  * <p>
@@ -21,7 +22,14 @@ public interface UserContactApplyMapper extends BaseMapper<UserContactApply> {
 
     ContactApplyRes getContactApplyById(@Param("applyId") Integer applyId);
 
-    Integer getUnreadCount(@Param("receiveUserId") String receiveUserId, @Param("lastOffTime") Long lastOffTime);
+    code.dream.zchat.websocket.entity.UnreadCountDO getUnreadCountWithCursor(
+            @Param("receiveUserId") String receiveUserId,
+            @Param("lastOffTime") Long lastOffTime,
+            @Param("lastApplyId") Long lastApplyId);
+
+    @Select("select * from user_contact_apply where apply_user_id = #{applyUserId} and contact_id = #{contactId} for update")
+    UserContactApply selectByApplyUserAndContactForUpdate(@Param("applyUserId") String applyUserId,
+                                                          @Param("contactId") String contactId);
 
     @Delete("delete from user_contact_apply where contact_id = #{groupId}")
     void deleteByGroupId(String groupId);

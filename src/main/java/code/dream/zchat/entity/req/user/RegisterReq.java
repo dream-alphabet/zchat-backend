@@ -17,6 +17,7 @@ public class RegisterReq {
     private String nickname;
     @NotBlank
     @Email
+    @Size(max = 50)
     @Schema(description = "邮箱")
     private String email;
     @NotBlank
@@ -24,9 +25,11 @@ public class RegisterReq {
     @Schema(description = "密码")
     private String password;
     @NotBlank
+    @Size(max = 64)
     @Schema(description = "验证码key")
     private String captchaKey;
     @NotBlank
+    @Size(max = 16)
     @Schema(description = "用户填写的验证码")
     private String userCaptcha;
 }

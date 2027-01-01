@@ -2,8 +2,6 @@ package code.dream.zchat.websocket.utils;
 
 import code.dream.zchat.mapper.ChatMessageMapper;
 import code.dream.zchat.mapper.ChatSessionUserMapper;
-import code.dream.zchat.mapper.MomentsPostMapper;
-import code.dream.zchat.mapper.UserContactApplyMapper;
 import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.utils.RedisUtils;
@@ -12,6 +10,7 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -20,9 +19,12 @@ import org.mockito.quality.Strictness;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -41,10 +43,6 @@ class ChannelContextUtilsTest {
     @Mock
     ChatMessageMapper chatMessageMapper;
     @Mock
-    UserContactApplyMapper userContactApplyMapper;
-    @Mock
-    MomentsPostMapper momentsPostMapper;
-    @Mock
     code.dream.zchat.mapper.GroupMapper groupMapper;
 
     ChannelContextUtils utils;
@@ -53,7 +51,7 @@ class ChannelContextUtilsTest {
     void setUp() {
         when(userContactMapper.getActiveGroupIds(anyString())).thenReturn(List.of());
         utils = new ChannelContextUtils(redisUtils, userMapper, userContactMapper, chatSessionUserMapper,
-                chatMessageMapper, userContactApplyMapper, momentsPostMapper, groupMapper);
+                chatMessageMapper, groupMapper);
     }
 
     // 新连接替换旧连接后，旧连接关闭时不得删除新连接的心跳
@@ -81,6 +79,63 @@ class ChannelContextUtilsTest {
 
         // 异步 initChannel 可能在 removeChannel 之后补存并清理一次心跳，这里只要求至少清理过一次
         verify(redisUtils, atLeastOnce()).removeHeartbeat("U2");
+        channel.finishAndReleaseAll();
+    }
+
+    // 离线退出登录不应重置下线时间，否则待读消息会被当成已读
+    @Test
+    void logoutWithoutChannelDoesNotHideOfflineMessages() {
+        utils.logout("U9");
+
+        verify(userMapper, never()).updateById(any(code.dream.zchat.entity.po.User.class));
+    }
+
+    // 退出登录已写入下线时间，随后连接关闭不能再用更晚时间覆盖
+    @Test
+    void logoutThenCloseDoesNotOverwriteLastOffTime() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        utils.addChannel(channel, "U3").join();
+        clearInvocations(userMapper);
+
+        utils.logout("U3");
+        utils.removeChannel(channel);
+
+        verify(userMapper, times(1)).updateById(any(code.dream.zchat.entity.po.User.class));
+        channel.finishAndReleaseAll();
+    }
+
+    // 新登录踢旧连接写入旧连接最后活跃时间，不写新登录时间
+    @Test
+    void kickOldChannelWritesLastActiveTime() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        utils.addChannel(channel, "U4").join();
+        long before = System.currentTimeMillis();
+        utils.markChannelActive(channel);
+        long after = System.currentTimeMillis();
+        clearInvocations(userMapper);
+
+        utils.kickOldChannel("U4");
+        utils.removeChannel(channel);
+
+        ArgumentCaptor<code.dream.zchat.entity.po.User> captor =
+                ArgumentCaptor.forClass(code.dream.zchat.entity.po.User.class);
+        verify(userMapper, times(1)).updateById(captor.capture());
+        assertThat(captor.getValue().getLastOffTime()).isBetween(before, after);
+        channel.finishAndReleaseAll();
+    }
+
+    // 已明确退出后重复踢连接不能覆盖退出时间
+    @Test
+    void kickAfterLogoutDoesNotOverwriteOfflineTime() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        utils.addChannel(channel, "U5").join();
+        utils.logout("U5");
+        clearInvocations(userMapper);
+
+        utils.kickOldChannel("U5");
+        utils.removeChannel(channel);
+
+        verify(userMapper, never()).updateById(any(code.dream.zchat.entity.po.User.class));
         channel.finishAndReleaseAll();
     }
 

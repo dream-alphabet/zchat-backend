@@ -70,6 +70,7 @@ public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketF
         }
         // 保存心跳，只要用户发送消息
         redisUtils.saveHeartbeat(userId);
+        channelContextUtils.markChannelActive(ctx.channel());
         // 心跳回执，供客户端检测半开连接
         if (heartbeat) {
             ctx.writeAndFlush(new TextWebSocketFrame("heartbeat"));

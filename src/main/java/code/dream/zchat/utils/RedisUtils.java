@@ -5,8 +5,10 @@ import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.po.User;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -20,6 +22,10 @@ import static code.dream.zchat.constants.Constants.*;
 public class RedisUtils {
     // 同一 token 的 TTL 检查最多每分钟一次，避免每个 API 请求都多一次 Redis 往返
     private static final long TOKEN_TTL_CHECK_INTERVAL_MS = 60_000L;
+    private static final DefaultRedisScript<Long> REMOVE_USER_TOKEN_IF_MATCHES_SCRIPT = new DefaultRedisScript<>(
+            "local current = redis.call('get', KEYS[1]); redis.call('del', KEYS[2]); "
+                    + "if current == ARGV[1] then redis.call('del', KEYS[1]); return 1 end; return 0",
+            Long.class);
     private final StringRedisTemplate redisTemplate;
     private final ConcurrentHashMap<String, Long> tokenTtlCheckedAt = new ConcurrentHashMap<>();
 
@@ -80,6 +86,22 @@ public class RedisUtils {
             redisTemplate.delete(USER_TOKEN_KEY + userId);
             removeUserInfo(token);
         }
+    }
+
+    /**
+     * 仅当 token 仍是该用户当前登录凭证时删除用户映射；旧 token 的退出不能踢掉新登录
+     * @param userId 用户id
+     * @param expectedToken 当前请求携带的token
+     * @return 是否删除了当前用户映射
+     */
+    public boolean removeUserTokenIfMatches(String userId, String expectedToken) {
+        if (StringTools.isEmpty(userId) || StringTools.isEmpty(expectedToken)) {
+            return false;
+        }
+        Long removed = redisTemplate.execute(REMOVE_USER_TOKEN_IF_MATCHES_SCRIPT,
+                List.of(USER_TOKEN_KEY + userId, TOKEN_REDIS_KEY + expectedToken), expectedToken);
+        tokenTtlCheckedAt.remove(expectedToken);
+        return removed != null && removed > 0;
     }
 
     /**
@@ -215,12 +237,19 @@ public class RedisUtils {
         return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(key, value, expireSeconds, TimeUnit.SECONDS));
     }
 
-    /**
-     * 清除并发登录短锁（退出登录时调用，允许立即重新登录）
-     */
-    public void removeLoginLock(String userId) {
-        redisTemplate.delete(LOGIN_LOCK_KEY + userId);
+    public boolean removeLoginLockIfValue(String userId, String expectedValue) {
+        if (expectedValue == null) {
+            return false;
+        }
+        Long removed = redisTemplate.execute(REMOVE_KEY_IF_VALUE_MATCHES_SCRIPT,
+                List.of(LOGIN_LOCK_KEY + userId), expectedValue);
+        return removed != null && removed > 0;
     }
+
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> REMOVE_KEY_IF_VALUE_MATCHES_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end; return 0",
+                    Long.class);
 
     private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> RTC_UNLOCK_IF_EQUALS_SCRIPT =
             new org.springframework.data.redis.core.script.DefaultRedisScript<>(
@@ -251,14 +280,27 @@ public class RedisUtils {
         redisTemplate.opsForValue().set(RTC_START_TIME_KEY + sessionId, data.toString(), 24, TimeUnit.HOURS);
     }
 
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<String> REMOVE_RTC_START_TIME_IF_LOCK_MATCHES_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "if redis.call('get', KEYS[1]) ~= ARGV[1] then return nil end; "
+                            + "local data = redis.call('get', KEYS[2]); if not data then return nil end; "
+                            + "if ARGV[2] ~= '' then local ok, obj = pcall(cjson.decode, data); "
+                            + "if not ok or type(obj) ~= 'table' or tostring(obj['messageId']) ~= ARGV[2] then return nil end end; "
+                            + "redis.call('del', KEYS[2]); return data", String.class);
+
     /**
-     * 删除音视频通话开始时间
-     * @param sessionId 会话id
+     * 仅当用户通话锁仍是旧锁且（若提供）开始时间属于同一通话时，原子读取并删除开始时间，
+     * 避免旧挂断/断线清理误删重连后新通话的开始时间。
      */
-    public String removeRtcStartTime(String sessionId) {
-        String data = redisTemplate.opsForValue().get(RTC_START_TIME_KEY + sessionId);
-        redisTemplate.delete(RTC_START_TIME_KEY + sessionId);
-        return data;
+    public String removeRtcStartTimeIfLockMatches(String userId, String expectedLock,
+                                                  String sessionId, Long callMessageId) {
+        if (StringTools.isEmpty(userId) || StringTools.isEmpty(expectedLock)
+                || StringTools.isEmpty(sessionId)) {
+            return null;
+        }
+        return redisTemplate.execute(REMOVE_RTC_START_TIME_IF_LOCK_MATCHES_SCRIPT,
+                java.util.List.of(RTC_LOCK + userId, RTC_START_TIME_KEY + sessionId),
+                expectedLock, callMessageId == null ? "" : String.valueOf(callMessageId));
     }
 
     /**

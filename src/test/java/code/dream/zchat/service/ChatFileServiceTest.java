@@ -172,4 +172,23 @@ class ChatFileServiceTest {
             assertThat(files.count()).isZero();
         }
     }
+
+    // 准备阶段就清洗特殊后缀，落盘名与消息文件名保持一致
+    @Test
+    void specialExtensionIsSanitizedBeforeSaving() throws Exception {
+        when(chatFileMapper.getByHashAndSizeForUpdate(anyString(), anyLong())).thenReturn(null);
+        when(chatFileMapper.insert(any(ChatFile.class))).thenAnswer(inv -> {
+            ((ChatFile) inv.getArgument(0)).setId(3);
+            return 1;
+        });
+        MockMultipartFile file = new MockMultipartFile("file", "report.a-b",
+                "application/octet-stream", "hello".getBytes());
+
+        ChatFileService.PreparedFile prepared = service.prepare(file, FileTypeEnum.FILE, "messages");
+        ChatFile saved = service.savePrepared(prepared);
+
+        assertThat(prepared.originalFilename()).isEqualTo("report");
+        assertThat(saved.getId()).isEqualTo(3);
+        assertThat(Files.exists(tempDir.resolve("messages").resolve("3"))).isTrue();
+    }
 }

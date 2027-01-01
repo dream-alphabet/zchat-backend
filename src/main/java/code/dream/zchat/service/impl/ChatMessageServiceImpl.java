@@ -177,6 +177,13 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         if (!user.getUserId().equals(message.getSendUserId())) {
             throw new AppException("不是您发送的消息");
         }
+        // 已退群/清空会话的用户不能再用旧消息id撤回，否则会改动仍有效群聊的历史和最新摘要
+        SessionAccess access = getSessionAccess(user.getUserId(), message.getContactId());
+        if (!access.sessionId().equals(message.getSessionId())
+                || (access.minSendTime() != null
+                && (message.getSendTime() == null || message.getSendTime() < access.minSendTime()))) {
+            throw new AppException("消息不存在");
+        }
         // 检查距离发送时间是否小于5分钟
         long now = System.currentTimeMillis();
         if (now - message.getSendTime() >= RECALL_MESSAGE_LIMIT) {
@@ -279,7 +286,10 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         }
         Group targetGroup = null;
         if (contactTypeEnum == UserContactTypeEnum.GROUP) {
-            targetGroup = groupMapper.selectById(contactId);
+            targetGroup = org.springframework.transaction.support.TransactionSynchronizationManager
+                    .isActualTransactionActive()
+                    ? groupMapper.selectByIdForUpdate(contactId)
+                    : groupMapper.selectById(contactId);
             if (targetGroup == null) {
                 throw new AppException("群聊不存在");
             }

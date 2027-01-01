@@ -20,6 +20,8 @@ services:
       start_period: 30s
     volumes:
       # Windows 路径挂载 MySQL 数据目录会因 DrvFs 权限导致初始化失败，改用原生卷
+      # 空数据卷首次启动自动执行建库建表脚本
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
       - zchat_mysql_data:/var/lib/mysql
       - zchat_mysql_logs:/var/log/mysql
 

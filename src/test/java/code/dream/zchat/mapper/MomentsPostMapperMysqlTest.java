@@ -75,9 +75,6 @@ class MomentsPostMapperMysqlTest {
                         .map(MomentsTimelineRes::getContent).toList())
                         .containsExactlyInAnyOrder("public-friend", "partial-include", "exclude-other");
 
-                // 未读计数排除自己的动态并应用可见性
-                assertThat(mapper.getUnreadCount("T_MP_V1", 0L)).isEqualTo(3);
-
                 // 朋友圈文件鉴权：好友 + 可见性 + 反向仅聊天过滤，作者可看自己的私密动态
                 assertThat(mapper.countAccessibleMomentsFile(990001, "T_MP_V1")).isEqualTo(1);
                 assertThat(mapper.countAccessibleMomentsFile(990002, "T_MP_V1")).isZero();

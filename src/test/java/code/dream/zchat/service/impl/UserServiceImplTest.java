@@ -186,7 +186,7 @@ class UserServiceImplTest {
 
         assertThat(res.getToken()).isNotBlank();
         verify(redisUtils).removeUserToken("U1");
-        verify(channelContextUtils).logout("U1");
+        verify(channelContextUtils).kickOldChannel("U1");
         verify(redisUtils).refreshToken(user, res.getToken());
     }
 

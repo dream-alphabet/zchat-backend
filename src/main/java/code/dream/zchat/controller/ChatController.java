@@ -4,15 +4,18 @@ import code.dream.zchat.entity.req.chat.GetMsgListReq;
 import code.dream.zchat.entity.req.chat.SearchMsgReq;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
 import code.dream.zchat.entity.req.chat.ShareMsgReq;
+import code.dream.zchat.entity.req.chat.UnreadSyncReq;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.entity.res.common.PageRes;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.exception.AppException;
+import code.dream.zchat.interceptor.RateLimit;
 import code.dream.zchat.service.IChatMessageService;
 import code.dream.zchat.service.IChatSessionService;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.UserContextUtils;
+import code.dream.zchat.websocket.entity.UnreadCountDO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -39,9 +42,17 @@ public class ChatController {
 
     @GetMapping("/session/list")
     @Operation(summary = "获取会话列表")
+    @RateLimit(action = "chat:sessions", limit = 60)
     public Result<List<ChatSessionRes>> getSessionList() {
         List<ChatSessionRes> list = chatSessionService.getSessionList();
         return Result.success(list);
+    }
+
+    @PostMapping("/unread/sync")
+    @Operation(summary = "按客户端游标同步未读数")
+    @RateLimit(action = "chat:unread", limit = 60)
+    public Result<List<UnreadCountDO>> syncUnread(@Valid @RequestBody UnreadSyncReq req) {
+        return Result.success(chatSessionService.syncUnread(req));
     }
 
     @PostMapping(value = "/send", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -58,6 +69,7 @@ public class ChatController {
 
     @GetMapping("/message/list")
     @Operation(summary = "获取消息列表")
+    @RateLimit(action = "chat:message", limit = 60)
     public Result<PageRes<ChatMessageRes>> getMessageList(@Valid GetMsgListReq getMsgListReq) {
         PageRes<ChatMessageRes> result = chatMessageService.getMsgList(getMsgListReq);
         return Result.success(result);
@@ -72,12 +84,14 @@ public class ChatController {
 
     @GetMapping("/message/search")
     @Operation(summary = "搜索聊天记录")
+    @RateLimit(action = "chat:search", limit = 60)
     public Result<PageRes<ChatMessageRes>> search(@Valid SearchMsgReq searchMsgReq) {
         return Result.success(chatMessageService.searchMsgList(searchMsgReq));
     }
 
     @GetMapping("/message/pageNum")
     @Operation(summary = "获取消息所在页码")
+    @RateLimit(action = "chat:pageNum", limit = 60)
     public Result<Integer> getMsgPageNum(@Schema(description = "消息id") @RequestParam("messageId") Long messageId,
                                          @Schema(description = "每页条数") @RequestParam(value = "pageSize", defaultValue = "20")
                                          @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(100) Integer pageSize) {
@@ -111,4 +125,5 @@ public class ChatController {
             throw e;
         }
     }
+
 }

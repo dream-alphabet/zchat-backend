@@ -102,26 +102,22 @@ class MomentsPostServiceImplTest {
         verify(momentsPostMapper, never()).insert(any(MomentsPost.class));
     }
 
-    // 图片上传流量超出每分钟配额时拒绝发布，并清理已准备的临时文件
+    // 图片上传流量超出配额时在落盘前拒绝，不准备临时文件也不写库
     @Test
     void publishOverUploadQuotaRejected() {
         PublishMomentsReq req = new PublishMomentsReq();
         req.setContent("带图");
         req.setFiles(List.of(new MockMultipartFile("files", "a.jpg", "image/jpeg", new byte[]{1})));
-        ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
-                "/tmp/a.tmp", "hash", "/tmp", "a.jpg", 1L,
-                code.dream.zchat.entity.enums.FileTypeEnum.IMAGE);
-        when(chatFileService.prepare(any(), any(), any())).thenReturn(prepared);
         when(redisUtils.tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong())).thenReturn(false);
 
         assertThatThrownBy(() -> service.publish(req))
                 .isInstanceOf(AppException.class)
                 .hasMessage("上传内容过多，请稍后再试");
-        verify(chatFileService).discard(prepared);
+        verify(chatFileService, never()).prepare(any(), any(), any());
         verify(momentsPostMapper, never()).insert(any(MomentsPost.class));
     }
 
-    // 文件 prepare 失败时不扣上传配额
+    // 文件 prepare 失败时退回已预扣的上传配额
     @Test
     void publishPrepareFailureDoesNotChargeUploadQuota() {
         PublishMomentsReq req = new PublishMomentsReq();
@@ -132,7 +128,8 @@ class MomentsPostServiceImplTest {
         assertThatThrownBy(() -> service.publish(req))
                 .isInstanceOf(AppException.class)
                 .hasMessage("文件保存失败");
-        verify(redisUtils, never()).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
+        verify(redisUtils).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
+        verify(redisUtils).refundQuota(anyString(), anyString(), eq(1L));
         verify(momentsPostMapper, never()).insert(any(MomentsPost.class));
     }
 

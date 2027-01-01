@@ -51,19 +51,6 @@
         <include refid="visibleCondition"/>
     </select>
 
-    <select id="getUnreadCount" resultType="int">
-        SELECT COUNT(*)
-        FROM moments_post mp
-        WHERE <include refid="friendScope"/>
-          AND mp.user_id != #{currentUserId}
-          AND mp.status = 0
-          AND mp.create_time &gt; FROM_UNIXTIME(#{lastOffTime} / 1000)
-          AND (
-                mp.visible_type = 0
-                OR (mp.visible_type = 2 AND JSON_CONTAINS(mp.visible_users, JSON_QUOTE(#{currentUserId})))
-                OR (mp.visible_type = 3 AND NOT JSON_CONTAINS(mp.visible_users, JSON_QUOTE(#{currentUserId})))
-              )
-    </select>
 
     <select id="getUserTimeline" resultType="code.dream.zchat.entity.res.moments.MomentsTimelineRes">
         SELECT mp.id          AS post_id,

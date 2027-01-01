@@ -8,6 +8,7 @@ import code.dream.zchat.collector.ChatMessageMetricsCollector;
 import code.dream.zchat.entity.enums.*;
 import code.dream.zchat.entity.po.*;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
+import code.dream.zchat.entity.req.chat.UnreadSyncReq;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.res.chat.ChatSessionRes;
 import code.dream.zchat.exception.AppException;
@@ -20,6 +21,9 @@ import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
+import code.dream.zchat.websocket.entity.UnreadCountDO;
+import code.dream.zchat.websocket.entity.UnreadCursorDO;
+import code.dream.zchat.websocket.entity.UnreadTypeEnum;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -33,7 +37,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static code.dream.zchat.constants.Constants.MESSAGE_FOLDER;
 import static code.dream.zchat.constants.Constants.ROBOT_NICKNAME;
@@ -61,6 +67,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     private final UserMapper userMapper;
     private final GroupMapper groupMapper;
     private final ChatSessionMapper chatSessionMapper;
+    private final UserContactApplyMapper userContactApplyMapper;
     private final ChatMessageMetricsCollector chatMessageMetricsCollector;
     private final RedisUtils redisUtils;
     private final ObjectProvider<IAiRobotService> aiRobotServiceProvider;
@@ -78,34 +85,97 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     }
 
     @Override
+    public List<UnreadCountDO> syncUnread(UnreadSyncReq req) {
+        String userId = UserContextUtils.getUser().getUserId();
+        List<UnreadCursorDO> cursors = new ArrayList<>();
+        Map<String, Long> raw = req == null ? null : req.getCursors();
+        if (raw != null) {
+            for (Map.Entry<String, Long> entry : raw.entrySet()) {
+                String sid = entry.getKey();
+                Long lastId = entry.getValue();
+                if (sid == null || sid.isEmpty() || sid.length() > 64 || lastId == null || lastId < 0) {
+                    continue;
+                }
+                cursors.add(new UnreadCursorDO(sid, lastId));
+                if (cursors.size() >= 1000) {
+                    break;
+                }
+            }
+        }
+        User user = userMapper.selectById(userId);
+        long lastOffTime = user == null || user.getLastOffTime() == null ? 0L : user.getLastOffTime();
+        List<UnreadCountDO> result = new ArrayList<>(
+                chatMessageMapper.getUnreadCountWithCursors(userId, lastOffTime, cursors));
+        Long lastApplyId = req == null ? null : req.getLastApplyId();
+        if (lastApplyId != null && lastApplyId < 0) {
+            lastApplyId = null;
+        }
+        UnreadCountDO apply = userContactApplyMapper.getUnreadCountWithCursor(userId, lastOffTime, lastApplyId);
+        if (apply != null && apply.getUnreadCount() != null && apply.getUnreadCount() > 0) {
+            apply.setSessionId(UnreadTypeEnum.CONTACT_APPLY.getType());
+            result.add(apply);
+        }
+        return result;
+    }
+
+    @Override
     public ChatMessageRes sendMessage(SendMsgReq sendMsgReq, String senderUserId) {
         String clientMsgId = normalizeClientMsgId(sendMsgReq.getClientMsgId());
+        // 非文件/语音消息不允许携带文件，避免大文件被解析后丢弃且绕过上传配额
+        if (sendMsgReq.getFile() != null && !isUploadMessageType(sendMsgReq.getMessageType())) {
+            throw new AppException("消息类型无效");
+        }
         if (clientMsgId != null) {
             ChatMessage existing = chatMessageMapper.selectByClientMsgId(senderUserId, clientMsgId);
             if (existing != null) {
                 return duplicateSendRes(existing, sendMsgReq, senderUserId);
             }
         }
-        // 文件消息先完成好友/会话/群状态等轻量校验，避免非法请求也先落盘大文件
-        if (isUploadMessageType(sendMsgReq.getMessageType())) {
-            validateMessageTarget(sendMsgReq, senderUserId, true);
-        }
-        // 大文件在数据库事务外落临时文件并算哈希，避免慢文件 IO 占用数据库连接
-        ChatFileService.PreparedFile preparedFile = prepareFileMessage(sendMsgReq);
+        ChatFileService.PreparedFile preparedFile = null;
+        String quotaKey = null;
+        String quotaReservation = null;
+        long quotaBytes = 0;
+        boolean quotaReserved = false;
+        boolean sent = false;
         try {
-            return transactionTemplate.execute(status -> doSendMessage(sendMsgReq, senderUserId, preparedFile));
-        } catch (org.springframework.dao.DuplicateKeyException e) {
-            // 并发重试时唯一索引兜底：首请求已提交则回滚本次事务并返回那条消息
-            if (clientMsgId == null) {
-                throw e;
+            // 文件消息先完成好友/会话/群状态等轻量校验，避免非法请求也先落盘大文件
+            if (isUploadMessageType(sendMsgReq.getMessageType())) {
+                validateMessageTarget(sendMsgReq, senderUserId, true);
+                quotaBytes = sendMsgReq.getFile() == null ? 0L : sendMsgReq.getFile().getSize();
+                if (quotaBytes > 0) {
+                    quotaKey = UPLOAD_QUOTA_KEY_PREFIX + senderUserId;
+                    quotaReservation = quotaKey + ":refund:" + java.util.UUID.randomUUID();
+                    if (!redisUtils.tryAddQuota(quotaKey, quotaReservation, quotaBytes,
+                            UPLOAD_QUOTA_BYTES_PER_MINUTE, UPLOAD_QUOTA_WINDOW_SECONDS)) {
+                        throw new AppException("上传内容过多，请稍后再试");
+                    }
+                    quotaReserved = true;
+                }
             }
-            ChatMessage existing = chatMessageMapper.selectByClientMsgId(senderUserId, clientMsgId);
-            if (existing == null) {
-                throw e;
+            // 大文件在数据库事务外落临时文件并算哈希，避免慢文件 IO 占用数据库连接
+            ChatFileService.PreparedFile prepared = prepareFileMessage(sendMsgReq);
+            preparedFile = prepared;
+            try {
+                ChatMessageRes result = transactionTemplate.execute(
+                        status -> doSendMessage(sendMsgReq, senderUserId, prepared));
+                sent = true;
+                return result;
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                // 并发重试时唯一索引兜底：首请求已提交则回滚本次事务并返回那条消息
+                if (clientMsgId == null) {
+                    throw e;
+                }
+                ChatMessage existing = chatMessageMapper.selectByClientMsgId(senderUserId, clientMsgId);
+                if (existing == null) {
+                    throw e;
+                }
+                return duplicateSendRes(existing, sendMsgReq, senderUserId);
             }
-            return duplicateSendRes(existing, sendMsgReq, senderUserId);
         } finally {
             chatFileService.discard(preparedFile);
+            if (quotaReserved && !sent) {
+                redisUtils.refundQuota(quotaKey, quotaReservation, quotaBytes);
+            }
         }
     }
 
@@ -311,7 +381,9 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         // 如果是群聊, 检查是否已解散
         if (contactTypeEnum == UserContactTypeEnum.GROUP) {
-            Group group = groupMapper.selectById(contactId);
+            Group group = TransactionSynchronizationManager.isActualTransactionActive()
+                    ? groupMapper.selectByIdForUpdate(contactId)
+                    : groupMapper.selectById(contactId);
             if (group == null) {
                 throw new AppException("群聊不存在");
             }
@@ -490,18 +562,6 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         // 如果是webrtc信令消息，不需要插入到数据库
         if (messageTypeEnum != MessageTypeEnum.RTC_SIGNAL) {
             chatMessageMapper.insert(chatMessage);
-            // 文件/语音配额在消息插入成功后才扣：并发重试撞唯一键的请求在 insert 就失败，不会多扣配额
-            if (MessageTypeEnum.FILE == messageTypeEnum || MessageTypeEnum.VOICE == messageTypeEnum) {
-                String quotaKey = UPLOAD_QUOTA_KEY_PREFIX + senderUserId;
-                String quotaReservation = quotaKey + ":refund:" + java.util.UUID.randomUUID();
-                long quotaBytes = chatMessage.getFileSize();
-                if (!redisUtils.tryAddQuota(quotaKey, quotaReservation, quotaBytes,
-                        UPLOAD_QUOTA_BYTES_PER_MINUTE, UPLOAD_QUOTA_WINDOW_SECONDS)) {
-                    throw new AppException("上传内容过多，请稍后再试");
-                }
-                // 事务回滚时退回本次配额；提交成功不退
-                TransactionUtils.onRollback(() -> redisUtils.refundQuota(quotaKey, quotaReservation, quotaBytes));
-            }
             if (isCallMessage) {
                 Long callMessageId = chatMessage.getMessageId();
                 // 加锁成功后直接用返回值做回滚释放，不再重新 getRtcLock，避免期间锁过期后被别人的新锁覆盖导致误删
@@ -760,9 +820,10 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         if (isStaleCallSignal(signalMessageId, rtcLocks)) {
             throw new AppException("通话不存在");
         }
+        String rtcDataStr = redisUtils.removeRtcStartTimeIfLockMatches(
+                senderUserId, rtcLocks.senderLock(), sessionId, rtcLocks.callMessageId());
         redisUtils.rtcUnlockIfEquals(senderUserId, rtcLocks.senderLock());
         redisUtils.rtcUnlockIfEquals(contactId, rtcLocks.contactLock());
-        String rtcDataStr = redisUtils.removeRtcStartTime(sessionId);
         Long messageId = null;
         JSONObject callData = new JSONObject();
         if (!StringTools.isEmpty(rtcDataStr)) {
@@ -787,12 +848,33 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             callData.set("status", CallStatusEnum.REJECT.getStatus());
         }
         if (messageId != null) {
-            // 只允许更新本会话内的通话消息，防止越权篡改他人消息
-            chatMessageMapper.updateMessageDataInSession(messageId, sessionId, callData.toString());
-            // 更新推送消息的data，让聊天页实时刷新通话状态
-            chatMessage.setData(callData.toString());
+            // 锁定通话消息行串行化双方同时挂断：如果对方已先写入正常/异常终态，迟到的“未接通”不能覆盖
+            ChatMessage locked = chatMessageMapper.selectByIdForUpdate(messageId);
+            Integer newStatus = callData.getInt("status");
+            if (CallStatusEnum.REJECT.getStatus().equals(newStatus) && isTerminalCallData(locked == null ? null : locked.getData())) {
+                // 推送仍带上已提交的真实通话数据，避免把客户端显示改回拒绝
+                chatMessage.setData(locked.getData());
+            } else {
+                // 只允许更新本会话内的通话消息，防止越权篡改他人消息
+                chatMessageMapper.updateMessageDataInSession(messageId, sessionId, callData.toString());
+                // 更新推送消息的data，让聊天页实时刷新通话状态
+                chatMessage.setData(callData.toString());
+            }
         }
         return true;
+    }
+
+    private boolean isTerminalCallData(String data) {
+        if (StringTools.isEmpty(data)) {
+            return false;
+        }
+        try {
+            Integer status = JSONUtil.parseObj(data).getInt("status");
+            return CallStatusEnum.NORMAL.getStatus().equals(status)
+                    || CallStatusEnum.ABNORMAL.getStatus().equals(status);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
 }

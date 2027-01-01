@@ -183,7 +183,9 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
                 TransactionUtils.afterCommit(() -> channelContextUtils.sendContactApply(applyRes));
             } catch (org.springframework.dao.DuplicateKeyException e) {
                 // 并发重复申请：唯一索引兜底，改为更新已有记录
-                UserContactApply concurrent = userContactApplyMapper.selectOne(queryWrapper);
+                // RR 事务快照下普通查询看不到并发提交行，必须用当前读
+                UserContactApply concurrent = userContactApplyMapper
+                        .selectByApplyUserAndContactForUpdate(currUserId, contactId);
                 if (concurrent == null) {
                     throw e;
                 }

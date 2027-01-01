@@ -12,7 +12,6 @@ public enum ServerMsgTypeEnum {
     CHAT("聊天消息", "chat"),
     CONTACT_APPLY("联系人申请", "contactApply"),
     ADD_CONTACT("新增联系人/群聊", "addContact"),
-    UNREAD_COUNT("消息未读数量", "unreadCount"),
     RECALL_MESSAGE("撤回消息", "recallMessage"),
     DISSOLVE_GROUP("群聊已解散", "dissolveGroup"),
     UPDATE_GROUP("修改群聊信息", "updateGroup"),

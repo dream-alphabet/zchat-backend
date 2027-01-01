@@ -35,8 +35,9 @@ public class ChatFileService {
     public PreparedFile prepare(MultipartFile file, FileTypeEnum fileType, String folder) {
         String targetDir = appConfigProperties.getFileFolder() + "/" + folder;
         FileTools.TempFile temp = FileTools.saveTempFile(file, targetDir);
-        return new PreparedFile(temp.path(), temp.hash(), targetDir, file.getOriginalFilename(),
-                file.getSize(), fileType);
+        // 落盘和消息里使用同一份清洗后的文件名，客户端按后缀拼接的 URL 才能命中磁盘文件
+        String filename = FileTools.sanitizeFileName(file.getOriginalFilename(), 200);
+        return new PreparedFile(temp.path(), temp.hash(), targetDir, filename, file.getSize(), fileType);
     }
 
     /**

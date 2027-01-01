@@ -14,6 +14,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
@@ -84,6 +86,34 @@ class FileControllerTest {
         when(chatMessageMapper.countDirectFileAccess(12, "U1")).thenReturn(0);
         assertThat(controller.canAccessCached("messages", "12.jpg", "U1")).isFalse();
         verify(chatMessageMapper, atLeastOnce()).countDirectFileAccess(12, "U1");
+    }
+
+    @Test
+    void cacheEvictionAndExpiryRemoveEmptyIndexEntries() {
+        when(chatMessageMapper.countDirectFileAccess(21, "U1")).thenReturn(1);
+        controller.canAccessCached("messages", "21.jpg", "U1");
+        FileController.evictUser("U1");
+        Map<Integer, ?> fileIndex = (Map<Integer, ?>) org.springframework.test.util.ReflectionTestUtils
+                .getField(FileController.class, "FILE_KEYS");
+        assertThat(fileIndex).isEmpty();
+
+        when(chatMessageMapper.countDirectFileAccess(22, "U2")).thenReturn(1);
+        controller.canAccessCached("messages", "22.jpg", "U2");
+        FileController.evictFile(22);
+        Map<?, ?> userIndex = (Map<?, ?>) org.springframework.test.util.ReflectionTestUtils
+                .getField(FileController.class, "USER_KEYS");
+        assertThat(userIndex).isEmpty();
+
+        when(chatMessageMapper.countDirectFileAccess(23, "U3")).thenReturn(1);
+        controller.canAccessCached("messages", "23.jpg", "U3");
+        Map<String, Long> cache = (Map<String, Long>) org.springframework.test.util.ReflectionTestUtils
+                .getField(FileController.class, "accessCache");
+        cache.put("U3|messages|23.jpg", 1L);
+        when(chatMessageMapper.countDirectFileAccess(23, "U3")).thenReturn(0);
+        assertThat(controller.canAccessCached("messages", "23.jpg", "U3")).isFalse();
+        fileIndex = (Map<Integer, ?>) org.springframework.test.util.ReflectionTestUtils
+                .getField(FileController.class, "FILE_KEYS");
+        assertThat(fileIndex).doesNotContainKey(23);
     }
 
     // 直接文件消息不可访问时，再查已校验聊天记录快照里的文件

@@ -8,12 +8,14 @@ import code.dream.zchat.entity.req.group.UpdateGroupReq;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.utils.UserContextUtils;
+import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.mock.web.MockMultipartFile;
@@ -124,6 +126,24 @@ class GroupServiceImplTest {
         assertThatThrownBy(() -> service.createGroup(req))
                 .isInstanceOf(AppException.class)
                 .hasMessage("群名称已存在");
+    }
+
+    // 群封面写盘失败时异常要冒出去让事务回滚，接口不能返回创建成功
+    @Test
+    void createGroupCoverSaveFailurePropagates() {
+        when(groupMapper.exists(any())).thenReturn(false);
+        CreateGroupReq req = new CreateGroupReq();
+        req.setGroupName("newGroup");
+        req.setCover(new MockMultipartFile("cover", "c.png", "image/png", new byte[]{1}));
+        try (MockedStatic<FileTools> mocked = mockStatic(FileTools.class)) {
+            mocked.when(() -> FileTools.saveAvatar(any(), anyString(), anyString()))
+                    .thenThrow(new AppException("群封面保存失败"));
+
+            assertThatThrownBy(() -> service.createGroup(req))
+                    .isInstanceOf(AppException.class)
+                    .hasMessage("群封面保存失败");
+            verify(groupMapper).insert(any(Group.class));
+        }
     }
 
     // 空更新请求直接拒绝，不能生成没有 SET 的 UPDATE

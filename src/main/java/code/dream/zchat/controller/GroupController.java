@@ -5,10 +5,8 @@ import code.dream.zchat.entity.req.group.UpdateGroupReq;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import code.dream.zchat.entity.res.group.GetGroupSettingsRes;
-import code.dream.zchat.exception.AppException;
+import code.dream.zchat.interceptor.RateLimit;
 import code.dream.zchat.service.IGroupService;
-import code.dream.zchat.utils.RedisUtils;
-import code.dream.zchat.utils.UserContextUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -31,21 +29,18 @@ import java.util.List;
 @Validated
 public class GroupController {
     private final IGroupService groupService;
-    private final RedisUtils redisUtils;
 
     @PostMapping(value = "/create", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "创建群聊")
+    @RateLimit(action = "group:create", limit = 5, message = "创建群聊过于频繁，请稍后再试")
     public Result<String> createGroup(@Validated CreateGroupReq createGroupReq) {
-        String userId = UserContextUtils.getUser().getUserId();
-        if (!redisUtils.tryInc("rate:group:create:" + userId, 5, 60)) {
-            throw new AppException("创建群聊过于频繁，请稍后再试");
-        }
         groupService.createGroup(createGroupReq);
         return Result.success("success");
     }
 
     @GetMapping("/settings/{groupId}")
     @Operation(summary = "获取群聊设置信息")
+    @RateLimit(action = "group:query", limit = 60)
     public Result<GetGroupSettingsRes> getGroupSettings(@Schema(description = "群聊id") @PathVariable String groupId) {
         GetGroupSettingsRes result = groupService.getGroupSettings(groupId);
         return Result.success(result);
@@ -53,6 +48,7 @@ public class GroupController {
 
     @GetMapping("/searchMember")
     @Operation(summary = "搜索群成员")
+    @RateLimit(action = "group:query", limit = 60)
     public Result<List<UserContactRes>> searchMember(
             @NotBlank @Schema(description = "搜索关键词") @RequestParam String keywords,
             @NotBlank @Schema(description = "群聊id") @RequestParam String groupId
@@ -70,6 +66,7 @@ public class GroupController {
 
     @PostMapping("/update/{groupId}")
     @Operation(summary = "更新群聊信息")
+    @RateLimit(action = "group:update", limit = 10)
     public Result<String> update(
             @Schema(description = "群聊id") @PathVariable String groupId,
             @Valid @RequestBody UpdateGroupReq updateGroupReq

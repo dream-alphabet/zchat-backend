@@ -137,11 +137,24 @@ public class FileTools {
         if (name.isEmpty()) {
             return "file";
         }
+        // 与写盘使用的 safeExt 保持一致：非法或过长的后缀直接去掉，避免消息 URL 和磁盘文件名不同
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0) {
+            String rawExt = name.substring(dot + 1);
+            if (!rawExt.matches("[A-Za-z0-9]+") || rawExt.length() > 10) {
+                name = name.substring(0, dot).trim();
+                // 剥掉一层非法后缀后可能仍以点结尾（如 report..、...），继续清掉，避免 URL 与磁盘后缀不一致
+                name = name.replaceAll("\\.+$", "");
+                if (name.isEmpty()) {
+                    return "file";
+                }
+            }
+        }
         if (name.length() <= maxLen) {
             return name;
         }
-        int dot = name.lastIndexOf('.');
-        String ext = (dot > 0 && name.length() - dot <= 10) ? name.substring(dot) : "";
+        dot = name.lastIndexOf('.');
+        String ext = (dot >= 0 && name.length() - dot <= 10) ? name.substring(dot) : "";
         int keep = Math.max(1, maxLen - ext.length());
         return name.substring(0, keep) + ext;
     }

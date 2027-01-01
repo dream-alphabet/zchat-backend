@@ -42,6 +42,10 @@ public class ChannelContextUtils {
      * 用户id属性键
      */
     private static final AttributeKey<String> USER_ID = AttributeKey.newInstance("userId");
+    // 明确由 logout/kick 关闭的连接，lastOffTime 已由关闭方写入，close 时不能再用更晚时间覆盖
+    private static final AttributeKey<Boolean> LOGOUT_CLOSED = AttributeKey.newInstance("logoutClosed");
+    // 连接最后一次收到客户端消息/心跳的时间，用于新登录踢掉失联连接时确定真实下线时间
+    private static final AttributeKey<Long> LAST_ACTIVE_AT = AttributeKey.newInstance("lastActiveAt");
     /**
      * 用户id与channel的映射关系
      */
@@ -78,8 +82,6 @@ public class ChannelContextUtils {
     private final UserContactMapper userContactMapper;
     private final ChatSessionUserMapper chatSessionUserMapper;
     private final ChatMessageMapper chatMessageMapper;
-    private final UserContactApplyMapper userContactApplyMapper;
-    private final MomentsPostMapper momentsPostMapper;
     private final GroupMapper groupMapper;
 
     /**
@@ -95,6 +97,7 @@ public class ChannelContextUtils {
     public java.util.concurrent.CompletableFuture<Void> addChannel(Channel channel, String userId) {
         // 设置连接的用户id
         channel.attr(USER_ID).set(userId);
+        channel.attr(LAST_ACTIVE_AT).set(System.currentTimeMillis());
         // 将用户id与channel的映射关系存入map中（同一用户重连时关闭旧连接，避免旧连接关闭时误删新连接）
         Channel oldChannel;
         synchronized (userLock(userId)) {
@@ -133,6 +136,11 @@ public class ChannelContextUtils {
                 redisUtils.removeHeartbeat(userId);
             }
         }
+    }
+
+    // 客户端有效消息/心跳到达时刷新连接活跃时间
+    public void markChannelActive(Channel channel) {
+        channel.attr(LAST_ACTIVE_AT).set(System.currentTimeMillis());
     }
 
     // 异步初始化：加载群推送组、保存心跳、推送未读数量
@@ -174,27 +182,10 @@ public class ChannelContextUtils {
             updateUser.setUserId(userId);
             updateUser.setLastLoginTime(System.currentTimeMillis());
             userMapper.updateById(updateUser);
-            // 发送ws初始化数据(离线消息)
-            User user = userMapper.selectById(userId);
-            if (user == null || !isCurrentChannel(userId, channel)) {
-                return;
-            }
-            // 获取用户最后一次下线时间（新用户为空时按 0 处理，否则 SQL 中 x > NULL 永远不成立）
-            Long lastOffTime = user.getLastOffTime() == null ? 0L : user.getLastOffTime();
-            // 查询未读消息数量
-            List<UnreadCountDO> unreadCountList = chatMessageMapper.getUnreadCount(userId, lastOffTime);
-            // 获取未读联系人申请数量
-            Integer applyUnreadCount = userContactApplyMapper.getUnreadCount(userId, lastOffTime);
-            unreadCountList.add(new UnreadCountDO(UnreadTypeEnum.CONTACT_APPLY.getType(), applyUnreadCount));
-            // 获取未读朋友圈动态数量（好友过滤在 SQL 内完成）
-            int momentsUnreadCount = momentsPostMapper.getUnreadCount(userId, lastOffTime);
-            unreadCountList.add(new UnreadCountDO(UnreadTypeEnum.SHARE.getType(), momentsUnreadCount));
             if (!isCurrentChannel(userId, channel)) {
                 return;
             }
-            // 封装消息，发送到客户端更新消息未读数量
-            ServerMsg msg = new ServerMsg(ServerMsgTypeEnum.UNREAD_COUNT.getType(), unreadCountList);
-            sendToClient(msg, UserContactTypeEnum.USER.getType(), userId);
+            // 未读数统一由客户端带游标走 /chat/unread/sync，WS 不再推送未读批次
             log.info("用户id: {}连接成功", userId);
         } catch (Exception e) {
             log.error("初始化用户连接失败, userId: {}", userId, e);
@@ -265,12 +256,36 @@ public class ChannelContextUtils {
      * 退出登录：关闭该用户当前连接并删除心跳，撤销推送通道
      */
     public void logout(String userId) {
+        closeCurrentChannel(userId, true);
+    }
+
+    /**
+     * 新登录踢掉旧连接：只关闭连接，不把新登录时间写成 lastOffTime
+     */
+    public void kickOldChannel(String userId) {
+        closeCurrentChannel(userId, false);
+    }
+
+    private void closeCurrentChannel(String userId, boolean explicitLogout) {
         synchronized (userLock(userId)) {
             Channel channel = USER_CHANNELS.get(userId);
             if (channel != null) {
+                Boolean alreadyClosed = channel.attr(LOGOUT_CLOSED).get();
+                channel.attr(LOGOUT_CLOSED).set(Boolean.TRUE);
                 // 明确告知客户端登录态失效，前端收到 4001 后停止重连并回登录页
                 channel.writeAndFlush(new CloseWebSocketFrame(4001, "logout"))
                         .addListener(ChannelFutureListener.CLOSE);
+                // 已有明确退出时间时不能再次覆盖；新登录踢旧连接用旧连接最后活跃时间
+                if (alreadyClosed == null) {
+                    Long offlineTime = explicitLogout
+                            ? System.currentTimeMillis() : channel.attr(LAST_ACTIVE_AT).get();
+                    if (offlineTime != null) {
+                        User updateLogout = new User();
+                        updateLogout.setUserId(userId);
+                        updateLogout.setLastOffTime(offlineTime);
+                        userMapper.updateById(updateLogout);
+                    }
+                }
             }
             redisUtils.removeHeartbeat(userId);
         }
@@ -311,6 +326,13 @@ public class ChannelContextUtils {
                 // 心跳删除留在锁内，避免与重连连接的保存/清理交错留下脏心跳
                 log.info("删除心跳: {}", userId);
                 redisUtils.removeHeartbeat(userId);
+                // logout 已记录退出时间时，关闭回调不能覆盖，否则退出后到达的消息会被当成已读
+                if (channel.attr(LOGOUT_CLOSED).get() == null) {
+                    User updateOffline = new User();
+                    updateOffline.setUserId(userId);
+                    updateOffline.setLastOffTime(System.currentTimeMillis());
+                    userMapper.updateById(updateOffline);
+                }
                 // 在锁内快照旧通话锁：新连接无法插入 USER_CHANNELS，之后再按此快照比较删除
                 rtcLockSnapshot = redisUtils.getRtcLock(userId);
             }
@@ -333,13 +355,6 @@ public class ChannelContextUtils {
                 }
             }
         }
-        // 数据库更新放在锁外，避免慢查询阻塞同段其他用户
-        if (offline) {
-            User update = new User();
-            update.setUserId(userId);
-            update.setLastOffTime(System.currentTimeMillis());
-            userMapper.updateById(update);
-        }
         if (!offline) {
             return;
         }
@@ -354,6 +369,10 @@ public class ChannelContextUtils {
         String sessionId = rtcData.getStr("sessionId");
         String contactId = rtcData.getStr("contactId");
         Long callMessageId = rtcData.getLong("callMessageId");
+        String rtcStartTime = StringTools.isEmpty(sessionId)
+                ? null
+                : redisUtils.removeRtcStartTimeIfLockMatches(
+                        userId, rtcLockSnapshot, sessionId, callMessageId);
         if (!StringTools.isEmpty(sessionId) && !StringTools.isEmpty(contactId)) {
             String contactLockData = redisUtils.getRtcLock(contactId);
             JSONObject contactLock = parseRtcLock(contactLockData);
@@ -366,17 +385,14 @@ public class ChannelContextUtils {
             }
         }
         boolean selfUnlocked = redisUtils.rtcUnlockIfEquals(userId, rtcLockSnapshot);
-        if (selfUnlocked && !StringTools.isEmpty(sessionId)) {
-            String rtcStartTime = redisUtils.removeRtcStartTime(sessionId);
+        if (selfUnlocked && !StringTools.isEmpty(rtcStartTime)) {
             // 统计结束时间和通话状态
-            if (!StringTools.isEmpty(rtcStartTime)) {
-                JSONObject rtcStartTimeData = JSONUtil.parseObj(rtcStartTime);
-                long startTime = rtcStartTimeData.getLong("startTime");
-                rtcStartTimeData.set("duration", System.currentTimeMillis() - startTime);
-                // 连接异常断开，记为异常挂断
-                rtcStartTimeData.set("status", CallStatusEnum.ABNORMAL.getStatus());
-                chatMessageMapper.updateMessageDataInSession(rtcStartTimeData.getLong("messageId"), sessionId, rtcStartTimeData.toString());
-            }
+            JSONObject rtcStartTimeData = JSONUtil.parseObj(rtcStartTime);
+            long startTime = rtcStartTimeData.getLong("startTime");
+            rtcStartTimeData.set("duration", System.currentTimeMillis() - startTime);
+            // 连接异常断开，记为异常挂断
+            rtcStartTimeData.set("status", CallStatusEnum.ABNORMAL.getStatus());
+            chatMessageMapper.updateMessageDataInSession(rtcStartTimeData.getLong("messageId"), sessionId, rtcStartTimeData.toString());
         }
     }
 

@@ -40,7 +40,7 @@
 
 ```bash
 # 1. 初始化数据库（建库建表）
-#    执行 部署/init.sql；或使用 docker 启动依赖：
+#    执行 部署/init.sql；或使用 docker 启动依赖（空数据卷会自动导入 init.sql）：
 #    cd 部署 && docker compose up -d mysql redis
 
 # 2. 配置环境变量（application-dev.yml 从环境变量读取凭据，缺失会启动失败）
@@ -88,8 +88,11 @@ mvn spring-boot:run
 启动前必须准备 nginx 的 TLS 证书和私钥（仓库只带 `certs/zchat.crt`，私钥不入库）：
 
 ```bash
+# 在 backend 目录先构建后端起容器需要的 jar
+mvn -DskipTests package
 cd 部署
-sh init-certs.sh "IP:192.168.1.10,DNS:zchat.local"   # 已存在 certs/zchat.key 时跳过；也可手动复制生产私钥
+# 已有生产证书时跳过这一步；首次生成自签证书必须同步替换前端内置 CA 并重新打包客户端
+sh init-certs.sh --force "IP:192.168.1.10,DNS:zchat.local"
 docker compose up -d
 ```
 

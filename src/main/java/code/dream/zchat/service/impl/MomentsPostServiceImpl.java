@@ -31,7 +31,6 @@ import code.dream.zchat.service.IMomentsPostService;
 import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
-import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -121,6 +120,18 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
                 uploadBytes += file.getSize();
             }
         }
+        // 写任何临时文件前先预扣配额，事务回滚或落盘失败时退回
+        String quotaKey = UPLOAD_QUOTA_KEY_PREFIX + userId;
+        String quotaReservation = quotaKey + ":refund:" + java.util.UUID.randomUUID();
+        boolean quotaReserved = false;
+        boolean committed = false;
+        if (uploadBytes > 0) {
+            if (!redisUtils.tryAddQuota(quotaKey, quotaReservation, uploadBytes,
+                    UPLOAD_QUOTA_BYTES_PER_MINUTE, UPLOAD_QUOTA_WINDOW_SECONDS)) {
+                throw new AppException("上传内容过多，请稍后再试");
+            }
+            quotaReserved = true;
+        }
         // 大文件在事务外落临时文件并算哈希，避免磁盘 IO 占用数据库连接
         List<ChatFileService.PreparedFile> preparedFiles = new ArrayList<>();
         try {
@@ -128,21 +139,16 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
                 preparedFiles.add(chatFileService.prepare(validatedFile.file(), validatedFile.fileType(),
                         MOMENTS_FOLDER));
             }
-            // 全部文件 prepare 成功后再在事务内扣配额；事务回滚时退回，提交成功不退
-            long quotaBytes = uploadBytes;
-            return transactionTemplate.execute(status -> {
-                String quotaKey = UPLOAD_QUOTA_KEY_PREFIX + userId;
-                String quotaReservation = quotaKey + ":refund:" + java.util.UUID.randomUUID();
-                if (!redisUtils.tryAddQuota(quotaKey, quotaReservation, quotaBytes,
-                        UPLOAD_QUOTA_BYTES_PER_MINUTE, UPLOAD_QUOTA_WINDOW_SECONDS)) {
-                    throw new AppException("上传内容过多，请稍后再试");
-                }
-                TransactionUtils.onRollback(() -> redisUtils.refundQuota(quotaKey, quotaReservation, quotaBytes));
-                return doPublish(userId, content, visibleType, visibleUsers, preparedFiles);
-            });
+            MomentsPostRes result = transactionTemplate.execute(status ->
+                    doPublish(userId, content, visibleType, visibleUsers, preparedFiles));
+            committed = true;
+            return result;
         } finally {
             for (ChatFileService.PreparedFile preparedFile : preparedFiles) {
                 chatFileService.discard(preparedFile);
+            }
+            if (quotaReserved && !committed) {
+                redisUtils.refundQuota(quotaKey, quotaReservation, uploadBytes);
             }
         }
     }

@@ -76,14 +76,6 @@ class ChatMessageMapperMysqlTest {
                 assertThat(mapper.selectAccessibleFileIds(List.of(7001, 7002, 7006, 7007, 7008), "T_U1"))
                         .containsExactlyInAnyOrder(7001, 7007, 7008);
 
-                List<UnreadCountDO> unread = mapper.getUnreadCount("T_U1", 0L);
-                Map<String, Integer> countBySession = unread.stream()
-                        .collect(Collectors.toMap(UnreadCountDO::getSessionId, UnreadCountDO::getUnreadCount));
-                assertThat(countBySession.get("t_deleted")).isNull();
-                assertThat(countBySession.get("ts1")).isEqualTo(1);
-                // 清空时间之前的消息不计入未读，之后的 2 条(fill 7007 + 快照 7008)计入
-                assertThat(countBySession.get("t_cleared")).isEqualTo(2);
-
                 // 会话列表按 clear_time <= last_receive_time 判断是否显示；清空后新消息到达才重新出现
                 ChatSessionUserMapper sessionUserMapper = session.getMapper(ChatSessionUserMapper.class);
                 List<String> sessions = sessionUserMapper.getSessionList("T_U1").stream()

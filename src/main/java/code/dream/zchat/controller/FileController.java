@@ -153,6 +153,7 @@ public class FileController {
                 return true;
             }
             accessCache.remove(key);
+            removeFromIndexes(java.util.List.of(key));
         }
         boolean allowed = canAccess(folder, name, userId);
         if (allowed) {
@@ -200,16 +201,17 @@ public class FileController {
             if (first <= 0 || second <= 0) {
                 continue;
             }
-            java.util.Set<String> userKeys = USER_KEYS.get(key.substring(0, first));
-            if (userKeys != null) {
+            String userId = key.substring(0, first);
+            USER_KEYS.computeIfPresent(userId, (k, userKeys) -> {
                 userKeys.remove(key);
-            }
+                return userKeys.isEmpty() ? null : userKeys;
+            });
             Integer fileId = parseFileId(key.substring(second + 1));
             if (fileId != null) {
-                java.util.Set<String> fileKeys = FILE_KEYS.get(fileId);
-                if (fileKeys != null) {
+                FILE_KEYS.computeIfPresent(fileId, (k, fileKeys) -> {
                     fileKeys.remove(key);
-                }
+                    return fileKeys.isEmpty() ? null : fileKeys;
+                });
             }
         }
     }

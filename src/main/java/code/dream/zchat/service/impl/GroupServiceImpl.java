@@ -120,15 +120,20 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         userContact.setCreateTime(now);
         userContact.setUpdateTime(now);
         userContactMapper.insert(userContact);
+        // 数据库行已插入（事务未提交）再写封面：失败让事务整体回滚，提交失败则删掉封面
+        if (cover != null) {
+            String avatarDir = appConfigProperties.getFileFolder() + "/" + AVATAR_FOLDER;
+            FileTools.saveAvatar(cover, groupId, avatarDir);
+            final String rollbackCoverPath = avatarDir + "/" + groupId + ".jpg";
+            TransactionUtils.onRollback(() -> {
+                java.io.File saved = new java.io.File(rollbackCoverPath);
+                if (saved.exists() && !saved.delete()) {
+                    log.warn("回滚删除群封面失败, path: {}", rollbackCoverPath);
+                }
+            });
+        }
         final String pushGroupId = groupId;
         TransactionUtils.afterCommit(() -> {
-            if (cover != null) {
-                try {
-                    FileTools.saveAvatar(cover, pushGroupId, appConfigProperties.getFileFolder() + "/" + AVATAR_FOLDER);
-                } catch (Exception e) {
-                    log.error("保存群封面失败, groupId: {}", pushGroupId, e);
-                }
-            }
             channelContextUtils.addToGroup(currId, pushGroupId);
         });
     }

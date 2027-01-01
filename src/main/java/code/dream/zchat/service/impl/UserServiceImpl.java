@@ -124,15 +124,15 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         if (heartbeat != null) {
             throw new AppException("该账号已在别处登录");
         }
+        // 先确定本次 token，再用它作为锁值：旧退出请求只能删除自己那次登录留下的锁
+        String token = UUID.randomUUID().toString();
         // 并发登录保护：同一账号短时间只允许一个登录请求继续（防止产生多个都有效的token）
-        if (!redisUtils.trySet(LOGIN_LOCK_KEY + user.getUserId(), "1", 5)) {
+        if (!redisUtils.trySet(LOGIN_LOCK_KEY + user.getUserId(), token, 5)) {
             throw new AppException("该账号已在别处登录");
         }
         // 删除上一次登录的token，并关闭旧设备残留的 WebSocket 连接
         redisUtils.removeUserToken(user.getUserId());
-        channelContextUtils.logout(user.getUserId());
-        // 生成token并存入redis
-        String token = UUID.randomUUID().toString();
+        channelContextUtils.kickOldChannel(user.getUserId());
         redisUtils.refreshToken(user, token);
         LoginRes loginRes = new LoginRes();
         loginRes.setToken(token);

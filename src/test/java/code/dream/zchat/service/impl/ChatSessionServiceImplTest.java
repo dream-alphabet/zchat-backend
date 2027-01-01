@@ -11,6 +11,7 @@ import code.dream.zchat.entity.po.Group;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.req.chat.SendMsgReq;
+import code.dream.zchat.entity.req.chat.UnreadSyncReq;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
 import code.dream.zchat.entity.enums.MessageTypeEnum;
 import code.dream.zchat.exception.AppException;
@@ -21,6 +22,8 @@ import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
+import code.dream.zchat.websocket.entity.UnreadCountDO;
+import code.dream.zchat.websocket.entity.UnreadCursorDO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -43,6 +46,9 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
+import java.util.List;
+import java.util.Map;
+
 @ExtendWith(MockitoExtension.class)
 class ChatSessionServiceImplTest {
 
@@ -62,6 +68,8 @@ class ChatSessionServiceImplTest {
     GroupMapper groupMapper;
     @Mock
     ChatSessionMapper chatSessionMapper;
+    @Mock
+    UserContactApplyMapper userContactApplyMapper;
     @Mock
     ChatMessageMetricsCollector chatMessageMetricsCollector;
     @Mock
@@ -88,7 +96,7 @@ class ChatSessionServiceImplTest {
         lenient().when(redisUtils.tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong())).thenReturn(true);
         service = new ChatSessionServiceImpl(chatSessionUserMapper, userContactMapper, chatMessageMapper,
                 chatFileService, channelContextUtils, userMapper, groupMapper,
-                chatSessionMapper, chatMessageMetricsCollector, redisUtils, aiRobotServiceProvider,
+                chatSessionMapper, userContactApplyMapper, chatMessageMetricsCollector, redisUtils, aiRobotServiceProvider,
                 transactionTemplate);
     }
 
@@ -99,6 +107,40 @@ class ChatSessionServiceImplTest {
         req.setMessageType(MessageTypeEnum.RTC_SIGNAL.getType());
         req.setMessageContent(content);
         return req;
+    }
+
+    @Test
+    void syncUnreadUsesClientCursorsAndReturnsApplyCursor() {
+        User user = new User();
+        user.setUserId("U1");
+        user.setLastOffTime(1000L);
+        UserContextUtils.setUser(user);
+        try {
+            when(userMapper.selectById("U1")).thenReturn(user);
+            UnreadCountDO chat = new UnreadCountDO();
+            chat.setSessionId("s1");
+            chat.setUnreadCount(2);
+            chat.setLastMessageId(99L);
+            when(chatMessageMapper.getUnreadCountWithCursors(eq("U1"), eq(1000L), anyList()))
+                    .thenReturn(List.of(chat));
+            UnreadCountDO apply = new UnreadCountDO();
+            apply.setUnreadCount(1);
+            apply.setLastMessageId(55L);
+            when(userContactApplyMapper.getUnreadCountWithCursor("U1", 1000L, 40L)).thenReturn(apply);
+            UnreadSyncReq req = new UnreadSyncReq();
+            req.setCursors(Map.of("s1", 50L));
+            req.setLastApplyId(40L);
+
+            List<UnreadCountDO> result = service.syncUnread(req);
+
+            assertThat(result).extracting(UnreadCountDO::getSessionId)
+                    .containsExactly("s1", code.dream.zchat.websocket.entity.UnreadTypeEnum.CONTACT_APPLY.getType());
+            ArgumentCaptor<List<UnreadCursorDO>> captor = ArgumentCaptor.forClass(List.class);
+            verify(chatMessageMapper).getUnreadCountWithCursors(eq("U1"), eq(1000L), captor.capture());
+            assertThat(captor.getValue()).containsExactly(new UnreadCursorDO("s1", 50L));
+        } finally {
+            UserContextUtils.removeUser();
+        }
     }
 
     private String userSessionId(String a, String b) {
@@ -164,8 +206,24 @@ class ChatSessionServiceImplTest {
                 .isInstanceOf(AppException.class)
                 .hasMessage("您与对方不是好友关系");
         verify(redisUtils, never()).rtcUnlockIfEquals(anyString(), anyString());
-        verify(redisUtils, never()).removeRtcStartTime(anyString());
+        verify(redisUtils, never()).removeRtcStartTimeIfLockMatches(anyString(), anyString(), anyString(), any());
         verify(channelContextUtils, never()).sendChatMessage(any());
+    }
+
+    // 文本消息夹带文件必须在落盘/扣配额前拒绝
+    @Test
+    void fileOnTextMessageRejected() {
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("hi");
+        req.setFile(new MockMultipartFile("file", "x.bin", "application/octet-stream", new byte[]{1, 2}));
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息类型无效");
+        verify(chatFileService, never()).prepare(any(), any(), anyString());
     }
 
     // 拨号成功时用 tryRtcLockReturningValue 拿到的锁值做后续回滚/挂断，不再重新 getRtcLock
@@ -212,7 +270,7 @@ class ChatSessionServiceImplTest {
                 .hasMessage("通话不存在");
 
         verify(redisUtils, never()).rtcUnlockIfEquals(anyString(), anyString());
-        verify(redisUtils, never()).removeRtcStartTime(anyString());
+        verify(redisUtils, never()).removeRtcStartTimeIfLockMatches(anyString(), anyString(), anyString(), any());
         verify(chatMessageMapper, never()).updateMessageDataInSession(anyLong(), anyString(), anyString());
         verify(channelContextUtils, never()).sendChatMessage(any());
     }
@@ -226,7 +284,7 @@ class ChatSessionServiceImplTest {
         String lockU2 = rtcLockJson(sid, "U1");
         when(redisUtils.getRtcLock("U1")).thenReturn(lockU1);
         when(redisUtils.getRtcLock("U2")).thenReturn(lockU2);
-        when(redisUtils.removeRtcStartTime(sid))
+        when(redisUtils.removeRtcStartTimeIfLockMatches(anyString(), anyString(), eq(sid), any()))
                 .thenReturn("{\"messageId\":99,\"startTime\":1000}");
         mockCallMessage(99L, sid, "U1", "U2");
 
@@ -234,6 +292,10 @@ class ChatSessionServiceImplTest {
 
         verify(redisUtils).rtcUnlockIfEquals("U1", lockU1);
         verify(redisUtils).rtcUnlockIfEquals("U2", lockU2);
+        org.mockito.InOrder order = inOrder(redisUtils);
+        order.verify(redisUtils).removeRtcStartTimeIfLockMatches("U1", lockU1, sid, null);
+        order.verify(redisUtils).rtcUnlockIfEquals("U1", lockU1);
+        order.verify(redisUtils).rtcUnlockIfEquals("U2", lockU2);
         verify(chatMessageMapper).updateMessageDataInSession(eq(99L), eq(sid), anyString());
         verify(channelContextUtils).sendChatMessageToUser(any(), eq("U1"));
         verify(channelContextUtils).sendChatMessage(any());
@@ -255,7 +317,7 @@ class ChatSessionServiceImplTest {
                 .hasMessage("通话不存在");
 
         verify(redisUtils, never()).rtcUnlockIfEquals(anyString(), anyString());
-        verify(redisUtils, never()).removeRtcStartTime(anyString());
+        verify(redisUtils, never()).removeRtcStartTimeIfLockMatches(anyString(), anyString(), anyString(), any());
         verify(chatMessageMapper, never()).updateMessageDataInSession(anyLong(), anyString(), anyString());
         verify(channelContextUtils, never()).sendChatMessage(any());
     }
@@ -269,7 +331,7 @@ class ChatSessionServiceImplTest {
         String lockU2 = rtcLockJson(sid, "U1", 99L);
         when(redisUtils.getRtcLock("U1")).thenReturn(lockU1);
         when(redisUtils.getRtcLock("U2")).thenReturn(lockU2);
-        when(redisUtils.removeRtcStartTime(sid)).thenReturn(null);
+        when(redisUtils.removeRtcStartTimeIfLockMatches(anyString(), anyString(), eq(sid), any())).thenReturn(null);
         mockCallMessage(99L, sid, "U1", "U2");
 
         service.sendMessage(rtcReq("U2", 0, "{\"type\":\"callEnd\",\"data\":{\"messageId\":99}}"), "U1");
@@ -288,14 +350,14 @@ class ChatSessionServiceImplTest {
         String lockU2 = rtcLockJson(legacySid, "U1");
         when(redisUtils.getRtcLock("U1")).thenReturn(lockU1);
         when(redisUtils.getRtcLock("U2")).thenReturn(lockU2);
-        when(redisUtils.removeRtcStartTime(legacySid)).thenReturn(null);
+        when(redisUtils.removeRtcStartTimeIfLockMatches(anyString(), anyString(), eq(legacySid), any())).thenReturn(null);
 
         service.sendMessage(rtcReq("U2", 0, "{\"type\":\"callEnd\",\"data\":{\"messageId\":99}}"), "U1");
 
         verify(redisUtils).rtcUnlockIfEquals("U1", lockU1);
         verify(redisUtils).rtcUnlockIfEquals("U2", lockU2);
-        verify(redisUtils).removeRtcStartTime(legacySid);
-        verify(redisUtils, never()).removeRtcStartTime(userSessionId("U1", "U2"));
+        verify(redisUtils).removeRtcStartTimeIfLockMatches(eq("U1"), eq(lockU1), eq(legacySid), isNull());
+        verify(redisUtils, never()).removeRtcStartTimeIfLockMatches(anyString(), anyString(), eq(userSessionId("U1", "U2")), any());
     }
 
     // RTC 信令允许超过 2000 字（SDP 完整内容），但普通文本仍限制 2000 字
@@ -327,6 +389,34 @@ class ChatSessionServiceImplTest {
         call.setSendUserId(sender);
         call.setContactId(contact);
         lenient().when(chatMessageMapper.selectById(messageId)).thenReturn(call);
+        lenient().when(chatMessageMapper.selectByIdForUpdate(messageId)).thenReturn(call);
+    }
+
+    // 双方同时挂断时，后到的“未接通”分支不能覆盖已提交的正常通话记录
+    @Test
+    void lateRejectCallEndDoesNotOverwriteFinishedCall() {
+        mockFriendAndSession("U1", "U2");
+        String sid = userSessionId("U1", "U2");
+        when(redisUtils.getRtcLock("U1")).thenReturn(rtcLockJson(sid, "U2", 99L));
+        when(redisUtils.getRtcLock("U2")).thenReturn(rtcLockJson(sid, "U1", 99L));
+        when(redisUtils.removeRtcStartTimeIfLockMatches(anyString(), anyString(), eq(sid), eq(99L)))
+                .thenReturn(null);
+        code.dream.zchat.entity.po.ChatMessage finished = new code.dream.zchat.entity.po.ChatMessage();
+        finished.setMessageId(99L);
+        finished.setSessionId(sid);
+        finished.setMessageType(MessageTypeEnum.VIDEO_CALL.getType());
+        finished.setSendUserId("U1");
+        finished.setContactId("U2");
+        finished.setData("{\"status\":1,\"duration\":12,\"startTime\":1000}");
+        when(chatMessageMapper.selectById(99L)).thenReturn(finished);
+        when(chatMessageMapper.selectByIdForUpdate(99L)).thenReturn(finished);
+
+        service.sendMessage(rtcReq("U2", 0, "{\"type\":\"callEnd\",\"data\":{\"messageId\":99}}"), "U1");
+
+        verify(chatMessageMapper, never()).updateMessageDataInSession(anyLong(), anyString(), anyString());
+        ArgumentCaptor<ChatMessageRes> pushed = ArgumentCaptor.forClass(ChatMessageRes.class);
+        verify(channelContextUtils).sendChatMessage(pushed.capture());
+        assertThat(pushed.getValue().getData()).contains("\"status\":1");
     }
 
     // 接通后延长双方通话锁，避免响铃短锁过期
@@ -910,7 +1000,7 @@ class ChatSessionServiceImplTest {
         }
     }
 
-    // 上传流量超出每分钟配额时消息事务回滚并拒绝，同时清理已落盘的临时文件
+    // 上传流量超出配额时在落盘前拒绝，不写临时文件也不插入消息
     @Test
     void fileUploadOverQuotaRejectedAndTempDiscarded() {
         mockFriendAndSession("U1", "U2");
@@ -920,19 +1010,14 @@ class ChatSessionServiceImplTest {
         req.setMessageType(MessageTypeEnum.FILE.getType());
         req.setMessageContent("[文件]");
         req.setFile(new MockMultipartFile("file", "a.txt", "text/plain", new byte[]{1}));
-        ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
-                "/tmp/a.tmp", "hash", "/tmp", "a.txt", 1L, FileTypeEnum.FILE);
-        when(chatFileService.prepare(any(), any(), any())).thenReturn(prepared);
-        ChatFile saved = new ChatFile();
-        saved.setId(7);
-        when(chatFileService.savePrepared(prepared)).thenReturn(saved);
         when(redisUtils.tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong())).thenReturn(false);
 
         assertThatThrownBy(() -> service.sendMessage(req, "U1"))
                 .isInstanceOf(AppException.class)
                 .hasMessage("上传内容过多，请稍后再试");
-        verify(chatMessageMapper).insert(any(ChatMessage.class));
-        verify(chatFileService).discard(prepared);
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+        verify(chatFileService, never()).prepare(any(), any(), any());
+        verify(redisUtils, never()).refundQuota(anyString(), anyString(), anyLong());
     }
 
     // 并发重试：插入撞唯一索引回滚后，重新查询并返回先提交的那条消息
@@ -1012,7 +1097,8 @@ class ChatSessionServiceImplTest {
             ChatMessageRes res = service.sendMessage(req, "U1");
 
             assertThat(res.getMessageId()).isEqualTo(88L);
-            verify(redisUtils, never()).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
+            verify(redisUtils).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
+            verify(redisUtils).refundQuota(anyString(), anyString(), eq(1L));
             verify(chatFileService).discard(prepared);
         } finally {
             UserContextUtils.removeUser();
@@ -1054,6 +1140,48 @@ class ChatSessionServiceImplTest {
             assertThat(res.getMessageId()).isEqualTo(66L);
             assertThat(res.getSendUserNickname()).isEqualTo("老张");
         } finally {
+            UserContextUtils.removeUser();
+        }
+    }
+
+    // 事务内发送群消息先锁定群行，避免与解散并发
+    @Test
+    void groupSendLocksGroupRowInActiveTransaction() {
+        User user = new User();
+        user.setUserId("U1");
+        user.setNickname("u1");
+        UserContextUtils.setUser(user);
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            UserContact groupContact = new UserContact();
+            groupContact.setUserId("U1");
+            groupContact.setContactId("G1");
+            groupContact.setContactType(1);
+            groupContact.setStatus(1);
+            when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(groupContact);
+            ChatSessionUser sessionUser = new ChatSessionUser();
+            sessionUser.setSessionId("g1");
+            when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
+            Group group = new Group();
+            group.setGroupId("G1");
+            group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+            when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+            when(chatMessageMapper.insert(any(ChatMessage.class))).thenAnswer(invocation -> {
+                ((ChatMessage) invocation.getArgument(0)).setMessageId(50L);
+                return 1;
+            });
+            SendMsgReq req = new SendMsgReq();
+            req.setContactId("G1");
+            req.setContactType(1);
+            req.setMessageType(MessageTypeEnum.TEXT.getType());
+            req.setMessageContent("hi");
+
+            service.sendMessage(req, "U1");
+
+            verify(groupMapper).selectByIdForUpdate("G1");
+            verify(groupMapper, never()).selectById("G1");
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
             UserContextUtils.removeUser();
         }
     }

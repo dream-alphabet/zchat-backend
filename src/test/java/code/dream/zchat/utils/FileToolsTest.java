@@ -110,4 +110,23 @@ class FileToolsTest {
             assertThat(files.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".tmp.jpg"))).isEmpty();
         }
     }
+
+    // 特殊后缀要同时从消息文件名和磁盘路径里去掉，否则客户端按后缀拼 URL 会 404
+    @Test
+    void sanitizeFileNameMatchesStoredExtension() {
+        assertThat(FileTools.sanitizeFileName("file.a-b", 200)).isEqualTo("file");
+        assertThat(FileTools.sanitizeFileName("report.文档", 200)).isEqualTo("report");
+        assertThat(FileTools.sanitizeFileName("a." + "b".repeat(11), 200)).isEqualTo("a");
+        assertThat(FileTools.sanitizeFileName("report..", 200)).isEqualTo("report");
+        assertThat(FileTools.sanitizeFileName("...", 200)).isEqualTo("file");
+        assertThat(FileTools.sanitizeFileName("report..txt..", 200)).isEqualTo("report..txt");
+        assertThat(FileTools.targetPath("/tmp", 7, "report..")).isEqualTo("/tmp/7");
+        assertThat(FileTools.targetPath("/tmp", 7, FileTools.sanitizeFileName("file.a-b", 200)))
+                .isEqualTo("/tmp/7");
+        assertThat(FileTools.targetPath("/tmp", 7, FileTools.sanitizeFileName("photo.JPG", 200)))
+                .isEqualTo("/tmp/7.JPG");
+        String longName = FileTools.sanitizeFileName("a".repeat(300) + ".txt", 200);
+        assertThat(longName).hasSize(200).endsWith(".txt");
+        assertThat(FileTools.targetPath("/tmp", 7, longName)).isEqualTo("/tmp/7.txt");
+    }
 }

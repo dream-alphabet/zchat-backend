@@ -26,11 +26,19 @@
         WHERE uca.apply_id = #{applyId}
         ORDER BY uca.apply_time DESC
     </select>
-    <select id="getUnreadCount" resultType="java.lang.Integer">
-        SELECT COUNT(apply_id)
+    <select id="getUnreadCountWithCursor" resultType="code.dream.zchat.websocket.entity.UnreadCountDO">
+        SELECT COUNT(apply_id) AS unread_count,
+               MAX(apply_id) AS last_message_id
         FROM user_contact_apply
         WHERE receive_user_id = #{receiveUserId}
           AND status = 0
-          AND apply_time > #{lastOffTime};
+        <choose>
+            <when test="lastApplyId != null">
+                AND apply_id &gt; #{lastApplyId}
+            </when>
+            <otherwise>
+                AND apply_time &gt; #{lastOffTime}
+            </otherwise>
+        </choose>
     </select>
 </mapper>

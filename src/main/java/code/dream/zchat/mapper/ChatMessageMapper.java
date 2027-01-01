@@ -34,6 +34,9 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
             + "and client_msg_id = #{clientMsgId} limit 1")
     ChatMessage selectByClientMsgId(@Param("sendUserId") String sendUserId, @Param("clientMsgId") String clientMsgId);
 
+    @org.apache.ibatis.annotations.Select("select * from chat_message where message_id = #{messageId} for update")
+    ChatMessage selectByIdForUpdate(@Param("messageId") Long messageId);
+
     /**
      * 搜索聊天记录（文本消息和普通文件消息，排除已撤回消息）
      */
@@ -49,8 +52,9 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     Integer countMsgAboveSince(@Param("sessionId") String sessionId, @Param("messageId") Long messageId,
                                @Param("minSendTime") Long minSendTime);
 
-    List<UnreadCountDO> getUnreadCount(@Param("userId") String userId,
-                                       @Param("lastOffTime") Long lastOffTime);
+    List<UnreadCountDO> getUnreadCountWithCursors(@Param("userId") String userId,
+                                                  @Param("lastOffTime") Long lastOffTime,
+                                                  @Param("cursors") List<code.dream.zchat.websocket.entity.UnreadCursorDO> cursors);
 
     @Update("update chat_message set data = #{data} where message_id = #{messageId} and session_id = #{sessionId} "
             + "and message_type in (2, 3)")

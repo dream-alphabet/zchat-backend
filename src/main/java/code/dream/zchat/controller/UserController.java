@@ -11,6 +11,7 @@ import code.dream.zchat.entity.res.user.CaptchaRes;
 import code.dream.zchat.entity.res.user.LoginRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.interceptor.AllowPass;
+import code.dream.zchat.interceptor.RateLimit;
 import code.dream.zchat.service.IUserService;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
@@ -30,6 +31,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
 
+import static code.dream.zchat.constants.Constants.TOKEN_HEADER;
+
 /**
  * 用户接口
  */
@@ -47,8 +50,8 @@ public class UserController {
     @AllowPass
     @GetMapping("/captcha")
     @Operation(summary = "获取图形验证码")
-    public Result<CaptchaRes> getCaptcha(HttpServletRequest request) {
-        checkRateLimit("captcha", getClientIp(request), 60);
+    @RateLimit(action = "captcha", limit = 60, principal = RateLimit.Principal.CLIENT_IP)
+    public Result<CaptchaRes> getCaptcha() {
         // 4 位纯数字字符验证码：不依赖 JDK 21 已移除的 Nashorn 脚本引擎
         SpecCaptcha captcha = new SpecCaptcha(100, 48, 4);
         captcha.setCharType(Captcha.TYPE_ONLY_NUMBER);
@@ -66,8 +69,8 @@ public class UserController {
     @AllowPass
     @PostMapping("/register")
     @Operation(summary = "注册")
-    public Result<String> register(@Valid @RequestBody RegisterReq registerReq, HttpServletRequest request) {
-        checkRateLimit("register", getClientIp(request), 10);
+    @RateLimit(action = "register", limit = 10, principal = RateLimit.Principal.CLIENT_IP)
+    public Result<String> register(@Valid @RequestBody RegisterReq registerReq) {
         verifyCaptcha(registerReq.getCaptchaKey(), registerReq.getUserCaptcha());
         userService.register(registerReq);
         return Result.success("success");
@@ -76,74 +79,24 @@ public class UserController {
     @AllowPass
     @PostMapping("/login")
     @Operation(summary = "登录")
-    public Result<LoginRes> login(@Valid @RequestBody LoginReq loginReq, HttpServletRequest request) {
-        checkRateLimit("login", getClientIp(request), 20);
+    @RateLimit(action = "login", limit = 20, principal = RateLimit.Principal.CLIENT_IP)
+    public Result<LoginRes> login(@Valid @RequestBody LoginReq loginReq) {
         verifyCaptcha(loginReq.getCaptchaKey(), loginReq.getUserCaptcha());
         LoginRes loginRes = userService.login(loginReq);
         return Result.success(loginRes);
     }
 
-    // 取真实客户端 IP：仅信任回环或配置的代理地址转发来的头，防止直连伪造
-    private String getClientIp(HttpServletRequest request) {
-        String remote = request.getRemoteAddr();
-        if (matchesTrustedProxy(remote, appConfigProperties.getTrustedProxies())) {
-            String realIp = request.getHeader("X-Real-IP");
-            if (!StringTools.isEmpty(realIp)) {
-                return realIp;
-            }
-            String forwarded = request.getHeader("X-Forwarded-For");
-            if (!StringTools.isEmpty(forwarded)) {
-                return forwarded.split(",")[0].trim();
-            }
-        }
-        return remote;
-    }
-
-    // 回环始终可信；其余只匹配配置的具体代理地址（不再信任整个 172.16/12 网段）
-    static boolean matchesTrustedProxy(String ip, java.util.List<String> trustedProxies) {
-        try {
-            java.net.InetAddress addr = java.net.InetAddress.getByName(ip);
-            if (addr.isLoopbackAddress()) {
-                return true;
-            }
-            if (trustedProxies == null) {
-                return false;
-            }
-            for (String trusted : trustedProxies) {
-                if (StringTools.isEmpty(trusted)) {
-                    continue;
-                }
-                try {
-                    if (java.net.InetAddress.getByName(trusted.trim()).equals(addr)) {
-                        return true;
-                    }
-                } catch (Exception ignored) {
-                    // 忽略非法配置项
-                }
-            }
-            return false;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    // 按 IP 限流，防止暴力登录/批量注册
-    private void checkRateLimit(String action, String ip, int limit) {
-        if (!redisUtils.tryInc("rate:" + action + ":" + ip, limit, 60)) {
-            throw new AppException("操作过于频繁，请稍后再试");
-        }
-    }
-
     @GetMapping("/logout")
     @Operation(summary = "退出登录")
-    public Result<String> logout() {
+    public Result<String> logout(HttpServletRequest request) {
         String userId = UserContextUtils.getUser().getUserId();
-        // 删除登录信息
-        redisUtils.removeUserToken(userId);
-        // 清除并发登录短锁，允许立即重新登录
-        redisUtils.removeLoginLock(userId);
-        // 撤销已建立的 WebSocket 连接，退出后不再接收推送
-        channelContextUtils.logout(userId);
+        // 只撤销本次请求携带的 token；旧设备迟到的退出请求不能删除或踢掉新登录
+        if (redisUtils.removeUserTokenIfMatches(userId, request.getHeader(TOKEN_HEADER))) {
+            // 只清除本次 token 自己持有的并发登录短锁，不能删掉新登录正在使用的锁
+            redisUtils.removeLoginLockIfValue(userId, request.getHeader(TOKEN_HEADER));
+            // 撤销已建立的 WebSocket 连接，退出后不再接收推送
+            channelContextUtils.logout(userId);
+        }
         return Result.success("success");
     }
 
@@ -169,11 +122,8 @@ public class UserController {
 
     @PostMapping(value = "/updateAvatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "更新用户头像")
+    @RateLimit(action = "user:avatar", limit = 10)
     public Result<String> updateAvatar(@Valid UpdateAvatarReq updateAvatarReq) {
-        String userId = UserContextUtils.getUser().getUserId();
-        if (!redisUtils.tryInc("rate:user:avatar:" + userId, 10, 60)) {
-            throw new AppException("操作过于频繁，请稍后再试");
-        }
         userService.updateAvatar(updateAvatarReq);
         return Result.success("success");
     }

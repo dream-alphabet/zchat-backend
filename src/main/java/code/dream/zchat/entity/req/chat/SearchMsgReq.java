@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
@@ -13,6 +14,7 @@ import lombok.Data;
 @Data
 public class SearchMsgReq {
     @NotBlank
+    @Size(max = 100, message = "关键字不能超过100字")
     @Schema(description = "关键字")
     private String keyword;
     @NotBlank
@@ -20,6 +22,7 @@ public class SearchMsgReq {
     private String contactId;
     @NotNull
     @Min(value = 1, message = "页码必须大于0")
+    @Max(value = 10000, message = "页码不能超过10000")
     @Schema(description = "页码")
     private Integer page = 1;
     @NotNull

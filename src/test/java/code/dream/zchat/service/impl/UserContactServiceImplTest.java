@@ -298,6 +298,35 @@ class UserContactServiceImplTest {
         }
     }
 
+    // 并发重复申请撞唯一键后必须用当前读拿并发记录再更新，而不是返回 400
+    @Test
+    void concurrentDuplicateSendApplyUpdatesExistingRow() {
+        loginAs("U1");
+        User target = new User();
+        target.setUserId("U2");
+        target.setJoinType(1);
+        when(userMapper.selectById("U2")).thenReturn(target);
+        when(userContactApplyMapper.selectOne(any())).thenReturn(null);
+        when(userContactApplyMapper.insert(any(UserContactApply.class)))
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("dup"));
+        UserContactApply concurrent = new UserContactApply();
+        concurrent.setApplyId(7);
+        concurrent.setApplyUserId("U1");
+        concurrent.setContactId("U2");
+        concurrent.setStatus(UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        when(userContactApplyMapper.selectByApplyUserAndContactForUpdate("U1", "U2"))
+                .thenReturn(concurrent);
+        when(userContactApplyMapper.update(any())).thenReturn(1);
+        SendApplyReq req = new SendApplyReq();
+        req.setContactId("U2");
+        req.setApplyInfo("hi");
+
+        assertThat(service.sendApply(req)).isEqualTo(1);
+
+        verify(userContactApplyMapper).selectByApplyUserAndContactForUpdate("U1", "U2");
+        verify(userContactApplyMapper).update(any());
+    }
+
     // 重新加好友时把两边状态都恢复为 FRIEND，避免旧行停在 DELETE/BE_DELETED 导致单边不可发
     @Test
     void readdFriendResetsBothSidesToFriend() {
