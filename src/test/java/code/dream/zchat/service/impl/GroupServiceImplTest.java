@@ -160,4 +160,25 @@ class GroupServiceImplTest {
                 .hasMessage("群名称已存在");
         verify(groupMapper, never()).updateById(any(Group.class));
     }
+
+    // 群名/公告没变时不写库也不发系统通知（前端置灰之外的后端兜底）
+    @Test
+    void updateGroupNoopDoesNotWriteOrNotify() {
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupName("old");
+        group.setGroupNotice("notice");
+        group.setGroupOwnerId("U1");
+        group.setStatus(0);
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        UpdateGroupReq req = new UpdateGroupReq();
+        req.setGroupName("old");
+        req.setGroupNotice("notice");
+
+        service.updateGroup("G1", req);
+
+        verify(groupMapper, never()).update(any());
+        verifyNoInteractions(chatMessageMapper);
+        verify(channelContextUtils, never()).updateGroup(any(), any(), any(), any());
+    }
 }

@@ -217,10 +217,18 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         }
         String groupName = updateGroupReq.getGroupName();
         String groupNotice = updateGroupReq.getGroupNotice();
-        boolean updateName = !StringTools.isEmpty(groupName);
-        boolean updateNotice = groupNotice != null;
-        if (!updateName && !updateNotice) {
+        boolean nameProvided = !StringTools.isEmpty(groupName);
+        boolean noticeProvided = groupNotice != null;
+        if (!nameProvided && !noticeProvided) {
             throw new AppException("没有需要更新的内容");
+        }
+        // 值没变就不写库也不发系统通知，避免误触“完成”在群里刷出并不存在的变更
+        boolean updateName = nameProvided && !groupName.equals(group.getGroupName());
+        String oldNotice = group.getGroupNotice() == null ? "" : group.getGroupNotice();
+        String newNotice = StringTools.isEmpty(groupNotice) ? "" : groupNotice;
+        boolean updateNotice = noticeProvided && !newNotice.equals(oldNotice);
+        if (!updateName && !updateNotice) {
+            return;
         }
         // 改名时同样校验群名唯一（与创建保持一致，已解散群不占用群名）
         if (updateName && exists(new LambdaQueryWrapper<Group>()
@@ -232,8 +240,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         LambdaUpdateWrapper<Group> updateWrapper = new LambdaUpdateWrapper<>();
         updateWrapper.set(updateName, Group::getGroupName, groupName);
         if (updateNotice) {
-            updateWrapper.set(Group::getGroupNotice,
-                    StringTools.isEmpty(groupNotice) ? "" : groupNotice);
+            updateWrapper.set(Group::getGroupNotice, newNotice);
         }
         updateWrapper.eq(Group::getGroupId, groupId);
         try {
@@ -256,7 +263,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         }
         // 新增系统通知：群主修改或清空了群公告
         if (updateNotice) {
-            String messageContent = StringTools.isEmpty(groupNotice) ? "群主清空了群公告" : "群主修改了群公告";
+            String messageContent = StringTools.isEmpty(newNotice) ? "群主清空了群公告" : "群主修改了群公告";
             ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, "", group, messageContent);
             messageList.add(msg);
         }

@@ -17,7 +17,8 @@ import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.TurnCredentialUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
-import com.wf.captcha.ArithmeticCaptcha;
+import com.wf.captcha.SpecCaptcha;
+import com.wf.captcha.base.Captcha;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -48,8 +49,9 @@ public class UserController {
     @Operation(summary = "获取图形验证码")
     public Result<CaptchaRes> getCaptcha(HttpServletRequest request) {
         checkRateLimit("captcha", getClientIp(request), 60);
-        // 创建验证码，数字验证码
-        ArithmeticCaptcha captcha = new ArithmeticCaptcha(100, 48);
+        // 4 位纯数字字符验证码：不依赖 JDK 21 已移除的 Nashorn 脚本引擎
+        SpecCaptcha captcha = new SpecCaptcha(100, 48, 4);
+        captcha.setCharType(Captcha.TYPE_ONLY_NUMBER);
         // 图形验证码结果
         String result = captcha.text();
         // 图形验证码(base64)

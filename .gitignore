@@ -36,8 +36,4 @@ build/
 
 # 日志
 logs/**
-# 工具与 AI 助手配置
-.claude
-AGENTS.md
-CLAUDE.md
-.gitnexus
+.codegraph
