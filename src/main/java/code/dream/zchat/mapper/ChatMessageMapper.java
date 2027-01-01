@@ -28,6 +28,12 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     ChatMessageRes selectChatMessageById(@Param("messageId") Long messageId, @Param("currUserId") String currUserId);
 
     /**
+     * 按消息 id 批量查询（含发送人昵称/备注），用于批量收藏
+     */
+    List<ChatMessageRes> selectChatMessagesByIds(@Param("messageIds") List<Long> messageIds,
+                                                 @Param("currUserId") String currUserId);
+
+    /**
      * 按发送者与客户端幂等ID查已落库消息，用于发送重试去重
      */
     @org.apache.ibatis.annotations.Select("select * from chat_message where send_user_id = #{sendUserId} "
@@ -121,8 +127,18 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     @org.apache.ibatis.annotations.Select("select file_id from chat_record_file where message_id = #{messageId}")
     List<Integer> selectRecordFileIds(@Param("messageId") Long messageId);
 
+    @org.apache.ibatis.annotations.Select("<script>select message_id, file_id from chat_record_file where message_id in "
+            + "<foreach collection='messageIds' item='id' open='(' separator=',' close=')'>#{id}</foreach></script>")
+    List<code.dream.zchat.entity.po.ChatRecordFile> selectRecordFilesByMessageIds(
+            @Param("messageIds") Collection<Long> messageIds);
+
     @Delete("delete from chat_record_file where message_id = #{messageId}")
     void deleteRecordFileByMessageId(@Param("messageId") Long messageId);
+
+    // 原消息撤回后收藏失效，移除收藏快照的文件关系，让孤儿清理能回收文件
+    @Delete("delete cff from chat_favorite_file cff join chat_favorite f on f.id = cff.favorite_id "
+            + "where f.message_id = #{messageId}")
+    void deleteFavoriteFilesByMessageId(@Param("messageId") Long messageId);
 
 
 }

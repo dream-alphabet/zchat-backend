@@ -181,6 +181,7 @@ class ChatMessageServiceImplTest {
         service.recall(1L);
 
         verify(chatMessageMapper).deleteRecordFileByMessageId(1L);
+        verify(chatMessageMapper).deleteFavoriteFilesByMessageId(1L);
         verify(channelContextUtils).recallMessage(any());
     }
 

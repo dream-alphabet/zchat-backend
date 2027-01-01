@@ -218,6 +218,8 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             // 撤回快照消息后删除文件关系，后续孤儿清理才能回收对应文件
             chatMessageMapper.deleteRecordFileByMessageId(messageId);
         }
+        // 收藏随原消息撤回失效，同时删除收藏的文件关系（收藏记录保留，列表展示“消息已失效”）
+        chatMessageMapper.deleteFavoriteFilesByMessageId(messageId);
         if (!evictedFileIds.isEmpty()) {
             TransactionUtils.afterCommit(() -> evictedFileIds.forEach(FileController::evictFile));
         }

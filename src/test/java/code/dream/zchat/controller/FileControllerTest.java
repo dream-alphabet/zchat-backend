@@ -4,6 +4,7 @@ import code.dream.zchat.config.AppConfigProperties;
 import code.dream.zchat.entity.enums.ContactPermissionEnum;
 import code.dream.zchat.entity.enums.UserContactStatusEnum;
 import code.dream.zchat.entity.po.UserContact;
+import code.dream.zchat.mapper.ChatFavoriteMapper;
 import code.dream.zchat.mapper.ChatMessageMapper;
 import code.dream.zchat.mapper.MomentsPostMapper;
 import code.dream.zchat.mapper.UserContactMapper;
@@ -34,6 +35,8 @@ class FileControllerTest {
     UserContactMapper userContactMapper;
     @Mock
     AppConfigProperties appConfigProperties;
+    @Mock
+    ChatFavoriteMapper chatFavoriteMapper;
 
     FileController controller;
 
@@ -42,7 +45,7 @@ class FileControllerTest {
         // 清空 FileController 的静态缓存，避免用例之间互相污染
         org.springframework.test.util.ReflectionTestUtils.invokeMethod(FileController.class, "clearAccessCache");
         controller = new FileController(redisUtils, chatMessageMapper,
-                momentsPostMapper, userContactMapper, appConfigProperties);
+                momentsPostMapper, userContactMapper, appConfigProperties, chatFavoriteMapper);
     }
 
     // 头像登录即可访问；消息文件只允许会话参与者访问
@@ -123,6 +126,17 @@ class FileControllerTest {
         when(chatMessageMapper.countSnapshotFileAccess(11, "U2")).thenReturn(1);
 
         assertThat(controller.canAccess("messages", "11.jpg", "U2")).isTrue();
+    }
+
+    // 已清空会话/删除好友后，收藏快照里的文件仍可访问；原消息撤回导致的失效由 SQL 判定为 0
+    @Test
+    void favoriteSnapshotFileGrantsAccess() {
+        when(chatMessageMapper.countDirectFileAccess(12, "U2")).thenReturn(0);
+        when(chatMessageMapper.countSnapshotFileAccess(12, "U2")).thenReturn(0);
+        when(chatFavoriteMapper.countFileAccess(12, "U2")).thenReturn(1);
+
+        assertThat(controller.canAccess("messages", "12.jpg", "U2")).isTrue();
+        assertThat(controller.canAccess("messages", "12_cover.jpg", "U2")).isTrue();
     }
 
     // 朋友圈媒体通过单条 SQL 判权：非好友拒绝、作者可见

@@ -8,6 +8,7 @@ import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.exception.UnauthorizedException;
 import code.dream.zchat.interceptor.AllowPass;
+import code.dream.zchat.mapper.ChatFavoriteMapper;
 import code.dream.zchat.mapper.ChatMessageMapper;
 import code.dream.zchat.mapper.MomentsPostMapper;
 import code.dream.zchat.mapper.UserContactMapper;
@@ -90,6 +91,7 @@ public class FileController {
     private final MomentsPostMapper momentsPostMapper;
     private final UserContactMapper userContactMapper;
     private final AppConfigProperties appConfigProperties;
+    private final ChatFavoriteMapper chatFavoriteMapper;
 
     @AllowPass
     @GetMapping("/file/{folder}/{name}")
@@ -250,7 +252,8 @@ public class FileController {
         }
         if ("messages".equals(folder)) {
             return chatMessageMapper.countDirectFileAccess(fileId, userId) > 0
-                    || chatMessageMapper.countSnapshotFileAccess(fileId, userId) > 0;
+                    || chatMessageMapper.countSnapshotFileAccess(fileId, userId) > 0
+                    || chatFavoriteMapper.countFileAccess(fileId, userId) > 0;
         }
         // 单条 SQL 判权，避免按 media/动态/联系人逐条查询的 N+1
         return momentsPostMapper.countAccessibleMomentsFile(fileId, userId) > 0;

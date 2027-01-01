@@ -98,7 +98,7 @@
             AND send_time &gt;= #{minSendTime}
         </if>
     </select>
-    <select id="selectChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
+    <sql id="messageWithSender">
         SELECT cm.*,
                ifnull(
                        case
@@ -115,6 +115,14 @@
                  left join user_contact uc2
                            on uc2.user_id = #{currUserId} and uc2.contact_id = cm.send_user_id and uc2.status IN (1, 4, 5) and
                                uc2.contact_type = 0
+    </sql>
+    <select id="selectChatMessageById" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
+        <include refid="messageWithSender"/>
         WHERE message_id = #{messageId}
+    </select>
+    <select id="selectChatMessagesByIds" resultType="code.dream.zchat.entity.res.chat.ChatMessageRes">
+        <include refid="messageWithSender"/>
+        WHERE cm.message_id IN
+        <foreach collection="messageIds" item="id" open="(" separator="," close=")">#{id}</foreach>
     </select>
 </mapper>

@@ -29,6 +29,7 @@ public interface ChatFileMapper extends BaseMapper<ChatFile> {
     @Select("select cf.id from chat_file cf "
             + "where not exists (select 1 from chat_message cm where cm.file_id = cf.id) "
             + "and not exists (select 1 from chat_record_file crf where crf.file_id = cf.id) "
+            + "and not exists (select 1 from chat_favorite_file cff where cff.file_id = cf.id) "
             + "and not exists (select 1 from moments_media mm where mm.file_id = cf.id) "
             + "limit #{limit}")
     List<Integer> selectOrphanIds(@Param("limit") int limit);
@@ -39,6 +40,7 @@ public interface ChatFileMapper extends BaseMapper<ChatFile> {
     @Delete("delete from chat_file where id = #{id} "
             + "and not exists (select 1 from chat_message cm where cm.file_id = #{id}) "
             + "and not exists (select 1 from chat_record_file crf where crf.file_id = #{id}) "
+            + "and not exists (select 1 from chat_favorite_file cff where cff.file_id = #{id}) "
             + "and not exists (select 1 from moments_media mm where mm.file_id = #{id})")
     int deleteOrphanById(@Param("id") Integer id);
 }
