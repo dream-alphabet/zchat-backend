@@ -370,7 +370,7 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         String contactId = updateContactSettingReq.getContactId();
         // 查询联系人
         UserContact userContact = userContactMapper.findByUserIdAndContactId(currUserId, contactId);
-        if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+        if (userContact == null || !UserContactStatusEnum.isFriendOrBlocked(userContact.getStatus())) {
             throw new AppException("你与对方不是好友");
         }
         String remark = updateContactSettingReq.getRemark();
@@ -423,6 +423,96 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         if (permission != null) {
             TransactionUtils.afterCommit(() -> FileController.evictUser(contactId));
         }
+    }
+
+    @Override
+    @Transactional
+    public void blockContact(String contactId) {
+        if (ROBOT_USER_ID.equals(contactId)) {
+            throw new AppException("不能拉黑机器人");
+        }
+        if (UserContactTypeEnum.getByPrefix(contactId) != UserContactTypeEnum.USER) {
+            throw new AppException("只能拉黑好友");
+        }
+        String userId = UserContextUtils.getUser().getUserId();
+        if (userId.equals(contactId)) {
+            throw new AppException("不能拉黑自己");
+        }
+        if (userMapper.selectById(contactId) == null) {
+            throw new AppException("用户不存在");
+        }
+        ContactPair pair = lockContactPair(userId, contactId);
+        UserContact mine = pair.mine();
+        UserContact reverse = pair.reverse();
+        if (mine == null || !UserContactTypeEnum.USER.getType().equals(mine.getContactType())) {
+            throw new AppException("只能拉黑好友");
+        }
+        if (UserContactStatusEnum.BLOCK.getStatus().equals(mine.getStatus())) {
+            throw new AppException("你已将对方拉黑");
+        }
+        if (UserContactStatusEnum.BE_BLOCKED.getStatus().equals(mine.getStatus())) {
+            throw new AppException("对方已将你拉黑");
+        }
+        if (!UserContactStatusEnum.FRIEND.getStatus().equals(mine.getStatus()) || reverse == null
+                || !UserContactStatusEnum.FRIEND.getStatus().equals(reverse.getStatus())) {
+            throw new AppException("只能拉黑好友");
+        }
+        userContactMapper.updateUserContactStatus(userId, contactId, UserContactStatusEnum.BLOCK.getStatus());
+        userContactMapper.updateUserContactStatus(contactId, userId, UserContactStatusEnum.BE_BLOCKED.getStatus());
+        // 拉黑后朋友圈/背景的媒体鉴权立即变化，清掉双方缓存
+        TransactionUtils.afterCommit(() -> {
+            FileController.evictUser(userId);
+            FileController.evictUser(contactId);
+            channelContextUtils.sendContactStatusUpdate(userId, contactId, UserContactStatusEnum.BLOCK.getStatus());
+            channelContextUtils.sendContactStatusUpdate(contactId, userId, UserContactStatusEnum.BE_BLOCKED.getStatus());
+            chatSessionService.endActiveCallOnBlock(userId, contactId);
+        });
+    }
+
+    @Override
+    @Transactional
+    public void unblockContact(String contactId) {
+        if (UserContactTypeEnum.getByPrefix(contactId) != UserContactTypeEnum.USER) {
+            throw new AppException("你尚未拉黑对方");
+        }
+        String userId = UserContextUtils.getUser().getUserId();
+        ContactPair pair = lockContactPair(userId, contactId);
+        UserContact mine = pair.mine();
+        UserContact reverse = pair.reverse();
+        if (mine == null || !UserContactStatusEnum.BLOCK.getStatus().equals(mine.getStatus())) {
+            throw new AppException("你尚未拉黑对方");
+        }
+        if (reverse == null || !UserContactStatusEnum.BE_BLOCKED.getStatus().equals(reverse.getStatus())) {
+            throw new AppException("好友关系已变更，无法解除黑名单");
+        }
+        userContactMapper.updateUserContactStatus(userId, contactId, UserContactStatusEnum.FRIEND.getStatus());
+        userContactMapper.updateUserContactStatus(contactId, userId, UserContactStatusEnum.FRIEND.getStatus());
+        TransactionUtils.afterCommit(() -> {
+            FileController.evictUser(userId);
+            FileController.evictUser(contactId);
+            channelContextUtils.sendContactStatusUpdate(userId, contactId, UserContactStatusEnum.FRIEND.getStatus());
+            channelContextUtils.sendContactStatusUpdate(contactId, userId, UserContactStatusEnum.FRIEND.getStatus());
+        });
+    }
+
+    @Override
+    public List<UserContactRes> getBlacklist() {
+        return userContactMapper.getBlockedUserList(UserContextUtils.getUser().getUserId());
+    }
+
+    // 按 userId 字典序锁定两行，避免双方同时操作时互相等待
+    private ContactPair lockContactPair(String userId, String contactId) {
+        if (userId.compareTo(contactId) < 0) {
+            UserContact mine = userContactMapper.findByUserIdAndContactIdForUpdate(userId, contactId);
+            UserContact reverse = userContactMapper.findByUserIdAndContactIdForUpdate(contactId, userId);
+            return new ContactPair(mine, reverse);
+        }
+        UserContact reverse = userContactMapper.findByUserIdAndContactIdForUpdate(contactId, userId);
+        UserContact mine = userContactMapper.findByUserIdAndContactIdForUpdate(userId, contactId);
+        return new ContactPair(mine, reverse);
+    }
+
+    private record ContactPair(UserContact mine, UserContact reverse) {
     }
 
     // 添加机器人好友
@@ -587,22 +677,23 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
         // 有联系人状态
         if (userContact != null) {
             contactInfoRes.setContactStatus(userContact.getStatus());
-            // 如果是好友并且设置了备注
-            if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())
+            // 拉黑不解除好友关系，备注和基础资料仍按好友展示
+            if (UserContactStatusEnum.isFriendOrBlocked(userContact.getStatus())
                     && !StringTools.isEmpty(userContact.getRemark())) {
                 contactInfoRes.setContactName(userContact.getRemark());
             }
-            // 好友才返回免打扰和朋友圈权限
-            if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+            // 好友（含拉黑状态）才返回免打扰、权限和基础资料
+            if (UserContactStatusEnum.isFriendOrBlocked(userContact.getStatus())) {
                 contactInfoRes.setDisturb(userContact.getDisturb());
                 contactInfoRes.setPermission(userContact.getPermission());
-                // 好友才返回对方的性别和个性签名
                 contactInfoRes.setGender(contact.getGender());
                 contactInfoRes.setPersonDesc(contact.getPersonDesc());
                 // 对方是否允许我看他的朋友圈（仅聊天为单向：对方设置我仅聊天，我看不到对方的朋友圈）
                 UserContact reverse = userContactMapper.findByUserIdAndContactId(contact.getUserId(), currUser.getUserId());
-                boolean canViewMoments = reverse == null
-                        || !ContactPermissionEnum.ONLY_CHAT.getPermission().equals(reverse.getPermission());
+                // 拉黑后双方朋友圈互相不可见
+                boolean canViewMoments = UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())
+                        && (reverse == null
+                        || !ContactPermissionEnum.ONLY_CHAT.getPermission().equals(reverse.getPermission()));
                 contactInfoRes.setCanViewMoments(canViewMoments);
             }
         }

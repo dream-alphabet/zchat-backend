@@ -13,7 +13,17 @@
                  LEFT JOIN group_info gi ON uc.contact_id = gi.group_id AND uc.contact_type = 1
         WHERE uc.user_id = #{userId}
           AND uc.contact_type = #{contactType}
-          AND uc.status = 1;
+          AND (uc.status = 1 OR (uc.contact_type = 0 AND uc.status IN (4, 5)));
+    </select>
+    <select id="getBlockedUserList" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
+        SELECT uc.*,
+               ifnull(u.nickname, '') AS origin_name
+        FROM user_contact uc
+                 LEFT JOIN user u ON uc.contact_id = u.user_id AND uc.contact_type = 0
+        WHERE uc.user_id = #{userId}
+          AND uc.contact_type = 0
+          AND uc.status = 4
+        ORDER BY uc.update_time DESC;
     </select>
     <select id="getUserContact" resultType="code.dream.zchat.entity.res.contact.UserContactRes">
         SELECT uc.*,
@@ -42,7 +52,7 @@
         <if test="contactType != null">
             AND uc.contact_type = #{contactType}
         </if>
-        AND uc.status = 1
+        AND (uc.status = 1 OR (uc.contact_type = 0 AND uc.status IN (4, 5)))
         AND (
         <if test="contactType == 0">
             MATCH(u.nickname) AGAINST(#{keywords} IN NATURAL LANGUAGE MODE)

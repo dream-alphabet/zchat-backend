@@ -23,9 +23,13 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -374,5 +378,146 @@ class UserContactServiceImplTest {
             mocked.verify(() -> code.dream.zchat.controller.FileController.evictUser("U2"));
         }
         verify(userContactMapper).update(any(), any());
+    }
+
+    @Test
+    void blockFriendKeepsSessionsAndUpdatesBothSides() {
+        loginAs("U1");
+        User target = new User();
+        target.setUserId("U2");
+        when(userMapper.selectById("U2")).thenReturn(target);
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 0, 1));
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U2", "U1"))
+                .thenReturn(contactRow("U2", "U1", 0, 1));
+
+        service.blockContact("U2");
+
+        verify(userContactMapper).updateUserContactStatus("U1", "U2", 4);
+        verify(userContactMapper).updateUserContactStatus("U2", "U1", 5);
+        verify(channelContextUtils).sendContactStatusUpdate("U1", "U2", 4);
+        verify(channelContextUtils).sendContactStatusUpdate("U2", "U1", 5);
+        verify(chatSessionService).endActiveCallOnBlock("U1", "U2");
+        verifyNoInteractions(chatSessionUserMapper, chatSessionMapper);
+    }
+
+    @Test
+    void blockedUserCannotBlockBack() {
+        loginAs("U2");
+        User target = new User();
+        target.setUserId("U1");
+        when(userMapper.selectById("U1")).thenReturn(target);
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U2", "U1"))
+                .thenReturn(contactRow("U2", "U1", 0, 5));
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 0, 4));
+
+        assertThatThrownBy(() -> service.blockContact("U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("对方已将你拉黑");
+        verify(userContactMapper, never()).updateUserContactStatus(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    void unblockRestoresBothSidesToFriend() {
+        loginAs("U1");
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 0, 4));
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U2", "U1"))
+                .thenReturn(contactRow("U2", "U1", 0, 5));
+
+        service.unblockContact("U2");
+
+        verify(userContactMapper).updateUserContactStatus("U1", "U2", 1);
+        verify(userContactMapper).updateUserContactStatus("U2", "U1", 1);
+        verify(channelContextUtils).sendContactStatusUpdate("U1", "U2", 1);
+        verify(channelContextUtils).sendContactStatusUpdate("U2", "U1", 1);
+    }
+
+    @Test
+    void unblockWithoutBlockRejected() {
+        loginAs("U1");
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 0, 1));
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U2", "U1"))
+                .thenReturn(contactRow("U2", "U1", 0, 1));
+
+        assertThatThrownBy(() -> service.unblockContact("U2"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("你尚未拉黑对方");
+        verify(userContactMapper, never()).updateUserContactStatus(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    void blockNonFriendRejected() {
+        loginAs("U1");
+        User target = new User();
+        target.setUserId("U2");
+        when(userMapper.selectById("U2")).thenReturn(target);
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 0, 1));
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U2", "U1"))
+                .thenReturn(contactRow("U2", "U1", 0, 3));
+
+        assertThatThrownBy(() -> service.blockContact("U2"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("只能拉黑好友");
+        verify(userContactMapper, never()).updateUserContactStatus(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    void blacklistReturnsBlockedUsers() {
+        loginAs("U1");
+        List<code.dream.zchat.entity.res.contact.UserContactRes> blocked = List.of(
+                contactRes("U1", "U2", 4));
+        when(userContactMapper.getBlockedUserList("U1")).thenReturn(blocked);
+
+        assertThat(service.getBlacklist()).isEqualTo(blocked);
+    }
+
+    @Test
+    void blockedContactInfoKeepsFriendDetailsButHidesMoments() {
+        loginAs("U1");
+        User target = new User();
+        target.setUserId("U2");
+        target.setNickname("昵称");
+        target.setGender(1);
+        target.setPersonDesc("签名");
+        when(userMapper.findByEmailOrUserId("U2")).thenReturn(target);
+        UserContact contact = contactRow("U1", "U2", 0, 4);
+        contact.setRemark("备注");
+        contact.setDisturb(1);
+        contact.setPermission(0);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(contact);
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1"))
+                .thenReturn(contactRow("U2", "U1", 0, 5));
+
+        ContactInfoRes res = service.getContactInfo("U2");
+
+        assertThat(res.getContactStatus()).isEqualTo(4);
+        assertThat(res.getContactName()).isEqualTo("备注");
+        assertThat(res.getDisturb()).isEqualTo(1);
+        assertThat(res.getPersonDesc()).isEqualTo("签名");
+        assertThat(res.getCanViewMoments()).isFalse();
+    }
+
+    private UserContact contactRow(String userId, String contactId, int contactType, int status) {
+        UserContact contact = new UserContact();
+        contact.setUserId(userId);
+        contact.setContactId(contactId);
+        contact.setContactType(contactType);
+        contact.setStatus(status);
+        return contact;
+    }
+
+    private code.dream.zchat.entity.res.contact.UserContactRes contactRes(
+            String userId, String contactId, int status) {
+        code.dream.zchat.entity.res.contact.UserContactRes res =
+                new code.dream.zchat.entity.res.contact.UserContactRes();
+        res.setUserId(userId);
+        res.setContactId(contactId);
+        res.setContactType(0);
+        res.setStatus(status);
+        return res;
     }
 }

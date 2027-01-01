@@ -16,7 +16,7 @@
         on uc1.user_id = cm.send_user_id and uc1.contact_id = cm.contact_id and uc1.status = 1 and
         uc1.contact_type = 1
         left join user_contact uc2
-        on uc2.user_id = #{currUserId} and uc2.contact_id = cm.send_user_id and uc2.status = 1 and
+        on uc2.user_id = #{currUserId} and uc2.contact_id = cm.send_user_id and uc2.status IN (1, 4, 5) and
         uc2.contact_type = 0
         WHERE cm.session_id = #{sessionId}
         <if test="maxMessageId != null">
@@ -75,7 +75,7 @@
         on uc1.user_id = cm.send_user_id and uc1.contact_id = cm.contact_id and uc1.status = 1 and
         uc1.contact_type = 1
         left join user_contact uc2
-        on uc2.user_id = #{currUserId} and uc2.contact_id = cm.send_user_id and uc2.status = 1 and
+        on uc2.user_id = #{currUserId} and uc2.contact_id = cm.send_user_id and uc2.status IN (1, 4, 5) and
         uc2.contact_type = 0
         WHERE cm.session_id = #{sessionId}
         AND cm.status = #{status}
@@ -113,8 +113,8 @@
                            on uc1.user_id = cm.send_user_id and uc1.contact_id = cm.contact_id and uc1.status = 1 and
                               uc1.contact_type = 1
                  left join user_contact uc2
-                           on uc2.user_id = #{currUserId} and uc2.contact_id = cm.send_user_id and uc2.status = 1 and
-                              uc2.contact_type = 0
+                           on uc2.user_id = #{currUserId} and uc2.contact_id = cm.send_user_id and uc2.status IN (1, 4, 5) and
+                               uc2.contact_type = 0
         WHERE message_id = #{messageId}
     </select>
 </mapper>

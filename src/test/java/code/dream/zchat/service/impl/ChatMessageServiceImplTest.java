@@ -603,4 +603,80 @@ class ChatMessageServiceImplTest {
         assertThat(service.getMsgPageNum(100L, 15)).isEqualTo(3);
         verify(chatMessageMapper, times(3)).countMsgAboveSince("s1", 100L, null);
     }
+
+    @Test
+    void blockedFriendHistoryStillReadable() {
+        UserContact blocked = new UserContact();
+        blocked.setUserId("U1");
+        blocked.setContactId("U2");
+        blocked.setContactType(0);
+        blocked.setStatus(5);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(blocked);
+        ChatSessionUser sessionUser = new ChatSessionUser();
+        sessionUser.setSessionId("s1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sessionUser);
+        when(chatMessageMapper.selectChatMessages(any(), eq("s1"), isNull(), eq("U1"), isNull()))
+                .thenReturn(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>());
+        GetMsgListReq req = new GetMsgListReq();
+        req.setPage(1);
+        req.setPageSize(20);
+        req.setContactId("U2");
+
+        service.getMsgList(req);
+
+        verify(chatMessageMapper).selectChatMessages(any(), eq("s1"), isNull(), eq("U1"), isNull());
+    }
+
+    @Test
+    void blockedFriendCannotForwardToBlocker() {
+        when(chatMessageMapper.selectByIdForUpdate(1L)).thenReturn(sentMessage());
+        UserContact target = new UserContact();
+        target.setUserId("U1");
+        target.setContactId("U2");
+        target.setContactType(0);
+        target.setStatus(5);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(target);
+        UserContact reverse = new UserContact();
+        reverse.setUserId("U2");
+        reverse.setContactId("U1");
+        reverse.setContactType(0);
+        reverse.setStatus(4);
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(reverse);
+
+        assertThatThrownBy(() -> service.share(req("U2", 0)))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息已发出，但被对方拒收了");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void blockerCanForwardToBlockedFriend() {
+        when(chatMessageMapper.selectByIdForUpdate(1L)).thenReturn(sentMessage());
+        UserContact target = new UserContact();
+        target.setUserId("U1");
+        target.setContactId("U2");
+        target.setContactType(0);
+        target.setStatus(4);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(target);
+        UserContact reverse = new UserContact();
+        reverse.setUserId("U2");
+        reverse.setContactId("U1");
+        reverse.setContactType(0);
+        reverse.setStatus(5);
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(reverse);
+        ChatSessionUser sourceSession = new ChatSessionUser();
+        sourceSession.setSessionId("s0");
+        ChatSessionUser targetSession = new ChatSessionUser();
+        targetSession.setSessionId("s1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sourceSession, targetSession);
+        when(chatMessageMapper.insert(any(ChatMessage.class))).thenAnswer(invocation -> {
+            ChatMessage inserted = invocation.getArgument(0);
+            inserted.setMessageId(99L);
+            return 1;
+        });
+
+        service.share(req("U2", 0));
+
+        verify(chatMessageMapper).insert(any(ChatMessage.class));
+    }
 }

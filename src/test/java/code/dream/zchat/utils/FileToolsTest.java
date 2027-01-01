@@ -129,4 +129,21 @@ class FileToolsTest {
         assertThat(longName).hasSize(200).endsWith(".txt");
         assertThat(FileTools.targetPath("/tmp", 7, longName)).isEqualTo("/tmp/7.txt");
     }
+
+    @Test
+    void parsesFfmpegDurationIncludingHoursAndFraction() {
+        assertThat(FileTools.parseFfmpegDurationSeconds(
+                "Duration: 01:02:03.50, start: 0.000000, bitrate: 100 kb/s")).isEqualTo(3723.5);
+        assertThat(FileTools.parseFfmpegDurationSeconds(
+                "  Duration: 00:01:00.00, start: 0.000000")).isEqualTo(60.0);
+        assertThat(FileTools.parseFfmpegDurationSeconds(
+                "Duration: 00:00:59.99, start: 0.000000")).isEqualTo(59.99);
+    }
+
+    @Test
+    void returnsMinusOneWhenDurationIsMissingOrUnreadable() {
+        assertThat(FileTools.parseFfmpegDurationSeconds("Duration: N/A, start: 0.000000")).isEqualTo(-1);
+        assertThat(FileTools.parseFfmpegDurationSeconds("not a media file")).isEqualTo(-1);
+        assertThat(FileTools.parseFfmpegDurationSeconds(null)).isEqualTo(-1);
+    }
 }

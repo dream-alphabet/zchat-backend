@@ -23,5 +23,10 @@ public interface IChatSessionService extends IService<ChatSession> {
 
     ChatMessageRes sendMessage(SendMsgReq sendMsgReq, String senderUserId);
 
+    /**
+     * 拉黑后立即结束双方当前通话，并通知双方通话页
+     */
+    void endActiveCallOnBlock(String userId, String contactId);
+
     List<UnreadCountDO> syncUnread(UnreadSyncReq req);
 }

@@ -73,7 +73,10 @@ services:
       - zchat_prometheus_data:/prometheus
 
   backend:
-    image: docker.xuanyuan.run/library/amazoncorretto:21.0.13-al2027-headless
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: zchat-backend:local
     container_name: zchat_backend
     restart: unless-stopped
     entrypoint: ["java", "-jar", "/app/zchat.jar"]

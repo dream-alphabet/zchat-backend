@@ -580,6 +580,15 @@ public class ChannelContextUtils {
         }
     }
 
+    // 通知指定用户其联系人的状态变化（拉黑/解除拉黑）
+    public void sendContactStatusUpdate(String userId, String contactId, Integer status) {
+        JSONObject data = new JSONObject();
+        data.set("contactId", contactId);
+        data.set("status", status);
+        sendToClient(new ServerMsg(ServerMsgTypeEnum.CONTACT_STATUS_UPDATE.getType(), data),
+                UserContactTypeEnum.USER.getType(), userId);
+    }
+
     // 联系人/群聊被删除或退出，通知客户端清理本地联系人、会话和未读
     public void sendDeleteContact(String userId, String contactId, Integer contactType) {
         JSONObject data = new JSONObject();

@@ -1,0 +1,4 @@
+FROM docker.xuanyuan.run/library/amazoncorretto:21.0.13-al2027-headless
+
+# JavaCPP 内置 ffmpeg 依赖 libxcb（视频时长校验与封面生成）
+RUN dnf install -y libxcb && dnf clean all

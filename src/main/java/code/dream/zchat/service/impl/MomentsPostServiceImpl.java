@@ -77,6 +77,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
     // 时间线每条动态最多返回的点赞/评论数，超出部分不随列表一次性下发
     private static final int TIMELINE_LIKE_LIMIT = 200;
     private static final int TIMELINE_COMMENT_LIMIT = 50;
+    private static final int MOMENTS_VIDEO_MAX_DURATION_SECONDS = 60;
 
     @Override
     public MomentsPostRes publish(PublishMomentsReq req) {
@@ -98,6 +99,7 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         }
         List<ValidatedFile> validatedFiles = new ArrayList<>();
         long uploadBytes = 0;
+        int videoCount = 0;
         if (files != null) {
             for (MultipartFile file : files) {
                 if (file == null || file.isEmpty()) {
@@ -111,14 +113,20 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
                 if (fileType == FileTypeEnum.FILE) {
                     throw new AppException("不支持的文件类型");
                 }
-                // 客户端目前只支持发布图片；视频入口补齐前先在后端拒绝，避免出现半成品数据
                 if (fileType == FileTypeEnum.VIDEO) {
-                    throw new AppException("暂不支持发布视频");
+                    videoCount++;
                 }
                 FileTools.validateFileSize(fileType, file.getSize());
                 validatedFiles.add(new ValidatedFile(file, fileType));
                 uploadBytes += file.getSize();
             }
+        }
+        // 一条朋友圈只能是 9 张以内的图片或单个视频，不能混发
+        if (videoCount > 1) {
+            throw new AppException("只能上传一个视频");
+        }
+        if (videoCount == 1 && validatedFiles.size() > 1) {
+            throw new AppException("图片和视频不能同时发布");
         }
         // 写任何临时文件前先预扣配额，事务回滚或落盘失败时退回
         String quotaKey = UPLOAD_QUOTA_KEY_PREFIX + userId;
@@ -138,6 +146,12 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
             for (ValidatedFile validatedFile : validatedFiles) {
                 preparedFiles.add(chatFileService.prepare(validatedFile.file(), validatedFile.fileType(),
                         MOMENTS_FOLDER));
+            }
+            for (ChatFileService.PreparedFile preparedFile : preparedFiles) {
+                if (preparedFile.fileType() == FileTypeEnum.VIDEO) {
+                    FileTools.validateVideoDuration(preparedFile.tempPath(),
+                            MOMENTS_VIDEO_MAX_DURATION_SECONDS);
+                }
             }
             MomentsPostRes result = transactionTemplate.execute(status ->
                     doPublish(userId, content, visibleType, visibleUsers, preparedFiles));

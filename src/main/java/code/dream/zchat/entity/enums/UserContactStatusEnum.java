@@ -18,4 +18,8 @@ public enum UserContactStatusEnum {
 
     private final Integer status;
     private final String desc;
+
+    public static boolean isFriendOrBlocked(Integer status) {
+        return FRIEND.status.equals(status) || BLOCK.status.equals(status) || BE_BLOCKED.status.equals(status);
+    }
 }

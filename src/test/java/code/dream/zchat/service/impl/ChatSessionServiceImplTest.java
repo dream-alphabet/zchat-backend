@@ -302,6 +302,50 @@ class ChatSessionServiceImplTest {
         verify(channelContextUtils).sendChatMessage(any());
     }
 
+    // 拉黑时若双方正在通话，立即释放锁并把“已拉黑”结束信令推给双方
+    @Test
+    void blockEndsCurrentCallAndNotifiesBothSides() {
+        String sid = userSessionId("U1", "U2");
+        String lockU1 = rtcLockJson(sid, "U2", 99L);
+        String lockU2 = rtcLockJson(sid, "U1", 99L);
+        when(redisUtils.getRtcLock("U1")).thenReturn(lockU1);
+        when(redisUtils.getRtcLock("U2")).thenReturn(lockU2);
+        when(redisUtils.removeRtcStartTimeIfLockMatches("U1", lockU1, sid, 99L))
+                .thenReturn("{\"messageId\":99,\"startTime\":1000}");
+        mockCallMessage(99L, sid, "U1", "U2");
+
+        service.endActiveCallOnBlock("U1", "U2");
+
+        verify(redisUtils).removeRtcStartTimeIfLockMatches("U1", lockU1, sid, 99L);
+        verify(redisUtils).rtcUnlockIfEquals("U1", lockU1);
+        verify(redisUtils).rtcUnlockIfEquals("U2", lockU2);
+        ArgumentCaptor<String> callData = ArgumentCaptor.forClass(String.class);
+        verify(chatMessageMapper).updateMessageDataInSession(eq(99L), eq(sid), callData.capture());
+        assertThat(callData.getValue()).contains("\"status\":3").contains("\"duration\"");
+        ArgumentCaptor<ChatMessageRes> signals = ArgumentCaptor.forClass(ChatMessageRes.class);
+        ArgumentCaptor<String> receivers = ArgumentCaptor.forClass(String.class);
+        verify(channelContextUtils, times(2)).sendChatMessageToUser(signals.capture(), receivers.capture());
+        assertThat(receivers.getAllValues()).containsExactly("U1", "U2");
+        assertThat(signals.getAllValues()).extracting(ChatMessageRes::getSendUserId)
+                .containsExactly("U2", "U1");
+        for (ChatMessageRes signal : signals.getAllValues()) {
+            assertThat(signal.getSessionId()).isEqualTo(sid);
+            assertThat(signal.getMessageType()).isEqualTo(MessageTypeEnum.RTC_SIGNAL.getType());
+            assertThat(signal.getStatus()).isEqualTo(MessageStatusEnum.SENT.getStatus());
+            assertThat(signal.getMessageContent()).contains("\"reason\":\"blocked\"");
+            assertThat(signal.getData()).contains("\"status\":3");
+        }
+    }
+
+    // 不存在成对通话锁时拉黑不碰双方的其它通话
+    @Test
+    void blockWithoutCurrentCallDoesNotTouchLocks() {
+        service.endActiveCallOnBlock("U1", "U2");
+
+        verify(redisUtils, never()).rtcUnlockIfEquals(anyString(), anyString());
+        verify(channelContextUtils, never()).sendChatMessageToUser(any(), anyString());
+    }
+
     // 同一对好友上一通电话迟到的 callEnd 不能释放新通话的锁和开始时间
     @Test
     void staleCallEndCannotUnlockNewCall() {
@@ -1211,5 +1255,102 @@ class ChatSessionServiceImplTest {
             TransactionSynchronizationManager.setActualTransactionActive(false);
             UserContextUtils.removeUser();
         }
+    }
+
+    @Test
+    void blockerCanSendTextToBlockedFriend() {
+        mockFriendAndSession("U1", "U2");
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 4));
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1"))
+                .thenReturn(contactRow("U2", "U1", 5));
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("hi");
+
+        service.sendMessage(req, "U1");
+
+        verify(chatMessageMapper).insert(any(ChatMessage.class));
+        verify(channelContextUtils).sendChatMessage(any());
+    }
+
+    @Test
+    void blockedFriendSendRejectedWithWechatNotice() {
+        mockFriendAndSession("U1", "U2");
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 5));
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent("hi");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("消息已发出，但被对方拒收了");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+        verify(channelContextUtils, never()).sendChatMessage(any());
+    }
+
+    @Test
+    void blockerCannotCallBlockedFriend() {
+        mockFriendAndSession("U1", "U2");
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 4));
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1"))
+                .thenReturn(contactRow("U2", "U1", 5));
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.VIDEO_CALL.getType());
+        req.setMessageContent("视频通话");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("你已将对方拉黑");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+        verify(channelContextUtils, never()).sendChatMessage(any());
+    }
+
+    @Test
+    void blockedFriendCannotCallBlocker() {
+        mockFriendAndSession("U1", "U2");
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 5));
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.VOICE_CALL.getType());
+        req.setMessageContent("语音通话");
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("对方已将你拉黑");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+        verify(channelContextUtils, never()).sendChatMessage(any());
+    }
+
+    @Test
+    void rtcSignalAfterBlockRejected() {
+        mockFriendAndSession("U1", "U2");
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2"))
+                .thenReturn(contactRow("U1", "U2", 4));
+
+        assertThatThrownBy(() -> service.sendMessage(
+                rtcReq("U2", 0, "{\"type\":\"offer\",\"data\":{}}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("您与对方不是好友关系");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    private UserContact contactRow(String userId, String contactId, int status) {
+        UserContact contact = new UserContact();
+        contact.setUserId(userId);
+        contact.setContactId(contactId);
+        contact.setContactType(0);
+        contact.setStatus(status);
+        return contact;
     }
 }

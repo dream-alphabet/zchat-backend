@@ -106,4 +106,25 @@ public class ContactController {
         userContactService.updateSetting(updateContactSettingReq);
         return Result.success("success");
     }
+
+    @PostMapping("/block")
+    @Operation(summary = "拉黑好友")
+    public Result<String> blockContact(@Valid @RequestBody ContactIdReq req) {
+        userContactService.blockContact(req.getContactId());
+        return Result.success("success");
+    }
+
+    @PostMapping("/unblock")
+    @Operation(summary = "解除拉黑")
+    public Result<String> unblockContact(@Valid @RequestBody ContactIdReq req) {
+        userContactService.unblockContact(req.getContactId());
+        return Result.success("success");
+    }
+
+    @GetMapping("/blacklist")
+    @Operation(summary = "获取黑名单")
+    @RateLimit(action = "contact", limit = 60)
+    public Result<List<UserContactRes>> getBlacklist() {
+        return Result.success(userContactService.getBlacklist());
+    }
 }

@@ -125,8 +125,11 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         }
         UserContact userContact = userContactMapper.findByUserIdAndContactId(currUserId, contactId);
         boolean friend = userContact != null
-                && UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus());
-        // 被对方删除的仍保留自己的历史会话可读（只读，不能发送）
+                && (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())
+                || (typeEnum == UserContactTypeEnum.USER
+                && (UserContactStatusEnum.BLOCK.getStatus().equals(userContact.getStatus())
+                || UserContactStatusEnum.BE_BLOCKED.getStatus().equals(userContact.getStatus()))));
+        // 被对方删除或拉黑后仍保留自己的历史会话可读（只读，不能发送）
         boolean historyOnly = typeEnum == UserContactTypeEnum.USER && userContact != null
                 && UserContactStatusEnum.BE_DELETED.getStatus().equals(userContact.getStatus());
         if (!friend && !historyOnly) {
@@ -279,17 +282,26 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         String currUserId = currUser.getUserId();
         // 校验与接收方仍是好友且类型一致、群聊未解散，防止写错 contact_type 或往已解散群转发
         UserContact targetContact = userContactMapper.findByUserIdAndContactId(currUserId, contactId);
-        if (targetContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(targetContact.getStatus())
-                || !contactTypeEnum.getType().equals(targetContact.getContactType())) {
+        if (targetContact == null || !contactTypeEnum.getType().equals(targetContact.getContactType())) {
             throw new AppException("您与对方不是好友关系");
         }
-        // 单聊还要确认接收方一侧仍是好友，和发送/信令保持同一规则，避免单删后仍能转发
         if (contactTypeEnum == UserContactTypeEnum.USER) {
+            // 和单聊发送一致：拉黑方仍可转发，被拉黑方转发失败
             UserContact reverseContact = userContactMapper.findByUserIdAndContactId(contactId, currUserId);
-            if (reverseContact == null
-                    || !UserContactStatusEnum.FRIEND.getStatus().equals(reverseContact.getStatus())) {
+            boolean matchedFriend = UserContactStatusEnum.FRIEND.getStatus().equals(targetContact.getStatus())
+                    && reverseContact != null
+                    && UserContactStatusEnum.FRIEND.getStatus().equals(reverseContact.getStatus());
+            boolean matchedBlocked = UserContactStatusEnum.BLOCK.getStatus().equals(targetContact.getStatus())
+                    && reverseContact != null
+                    && UserContactStatusEnum.BE_BLOCKED.getStatus().equals(reverseContact.getStatus());
+            if (!matchedFriend && !matchedBlocked) {
+                if (UserContactStatusEnum.BE_BLOCKED.getStatus().equals(targetContact.getStatus())) {
+                    throw new AppException("消息已发出，但被对方拒收了");
+                }
                 throw new AppException("您与对方不是好友关系");
             }
+        } else if (!UserContactStatusEnum.FRIEND.getStatus().equals(targetContact.getStatus())) {
+            throw new AppException("您与对方不是好友关系");
         }
         Group targetGroup = null;
         if (contactTypeEnum == UserContactTypeEnum.GROUP) {

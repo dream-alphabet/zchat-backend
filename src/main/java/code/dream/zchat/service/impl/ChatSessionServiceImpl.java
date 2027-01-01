@@ -31,6 +31,8 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -181,6 +183,63 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
 
     private static String normalizeClientMsgId(String clientMsgId) {
         return StringTools.isEmpty(clientMsgId) ? null : clientMsgId.trim();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void endActiveCallOnBlock(String userId, String contactId) {
+        if (StringTools.isEmpty(userId) || StringTools.isEmpty(contactId) || userId.equals(contactId)) {
+            return;
+        }
+        String userLockRaw = redisUtils.getRtcLock(userId);
+        String contactLockRaw = redisUtils.getRtcLock(contactId);
+        JSONObject userLock = ChannelContextUtils.parseRtcLock(userLockRaw);
+        JSONObject contactLock = ChannelContextUtils.parseRtcLock(contactLockRaw);
+        String sessionId = userLock == null ? null : userLock.getStr("sessionId");
+        Long callMessageId = userLock == null ? null : userLock.getLong("callMessageId");
+        // 只结束双方成对的当前通话，不能误清其中一方与第三人的通话
+        if (StringTools.isEmpty(sessionId) || contactLock == null
+                || !sessionId.equals(contactLock.getStr("sessionId"))
+                || !contactId.equals(userLock.getStr("contactId"))
+                || !userId.equals(contactLock.getStr("contactId"))
+                || callMessageId == null
+                || !java.util.Objects.equals(callMessageId, contactLock.getLong("callMessageId"))) {
+            return;
+        }
+        JSONObject signalData = new JSONObject();
+        signalData.set("messageId", callMessageId);
+        signalData.set("abnormal", true);
+        signalData.set("reason", "blocked");
+        JSONObject signal = new JSONObject();
+        signal.set("type", RTCSignalEnum.CALL_END.getType());
+        signal.set("data", signalData);
+        ChatMessage rtcMessage = new ChatMessage();
+        rtcMessage.setSessionId(sessionId);
+        rtcMessage.setMessageType(MessageTypeEnum.RTC_SIGNAL.getType());
+        rtcMessage.setMessageContent(signal.toString());
+        // 复用客户端挂断流程：释放双方锁并写回通话终态
+        boolean ended = handleCallEnd(rtcMessage, userId, contactId, sessionId, signalData,
+                new RtcLockPair(userLockRaw, contactLockRaw, sessionId, callMessageId));
+        if (!ended || StringTools.isEmpty(rtcMessage.getData())) {
+            return;
+        }
+        String content = rtcMessage.getMessageContent();
+        String data = rtcMessage.getData();
+        long now = System.currentTimeMillis();
+        // 双方各自收到“对端发来的”callEnd，通话页才会匹配并立即退出；data 用于聊天页更新通话气泡
+        for (String[] pair : new String[][]{{userId, contactId}, {contactId, userId}}) {
+            ChatMessageRes res = new ChatMessageRes();
+            res.setSessionId(sessionId);
+            res.setMessageType(MessageTypeEnum.RTC_SIGNAL.getType());
+            res.setMessageContent(content);
+            res.setData(data);
+            res.setSendUserId(pair[1]);
+            res.setContactId(pair[0]);
+            res.setContactType(UserContactTypeEnum.USER.getType());
+            res.setSendTime(now);
+            res.setStatus(MessageStatusEnum.SENT.getStatus());
+            TransactionUtils.afterCommit(() -> channelContextUtils.sendChatMessageToUser(res, pair[0]));
+        }
     }
 
     // 同一发送者+clientMsgId 的重试只允许返回同一条消息，防止把标识复用到别的会话
@@ -365,11 +424,26 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         // 判断当前用户和联系人是否是好友关系
         UserContact userContact = userContactMapper.findByUserIdAndContactId(senderUserId, contactId);
-        if (userContact == null || !UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+        if (userContact == null) {
             throw new AppException("您与对方不是好友关系");
         }
         if (!contactTypeEnum.getType().equals(userContact.getContactType())) {
             throw new AppException("联系人类型无效");
+        }
+        Integer contactStatus = userContact.getStatus();
+        boolean isCallMessage = messageTypeEnum == MessageTypeEnum.VIDEO_CALL
+                || messageTypeEnum == MessageTypeEnum.VOICE_CALL;
+        if (contactTypeEnum == UserContactTypeEnum.USER) {
+            // 拉黑不删除好友：拉黑方仍可发消息，被拉黑方发送失败并给出明确提示
+            if (UserContactStatusEnum.BE_BLOCKED.getStatus().equals(contactStatus)) {
+                throw new AppException(isCallMessage ? "对方已将你拉黑" : "消息已发出，但被对方拒收了");
+            }
+            if (!UserContactStatusEnum.FRIEND.getStatus().equals(contactStatus)
+                    && !UserContactStatusEnum.BLOCK.getStatus().equals(contactStatus)) {
+                throw new AppException("您与对方不是好友关系");
+            }
+        } else if (!UserContactStatusEnum.FRIEND.getStatus().equals(contactStatus)) {
+            throw new AppException("您与对方不是好友关系");
         }
         // 查询会话
         LambdaQueryWrapper<ChatSessionUser> queryWrapper = new LambdaQueryWrapper<>();
@@ -428,21 +502,30 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         // 音视频通话先校验呼叫条件；加锁放到消息插入后，锁里记录本次通话消息 id 以区分新旧通话
         boolean isCallMessage = messageTypeEnum == MessageTypeEnum.VIDEO_CALL
                 || messageTypeEnum == MessageTypeEnum.VOICE_CALL;
+        // 单聊消息一次查出接收方视角的联系人行，同时用于备注和反向关系校验；群聊/信令不需要
+        UserContact contact = null;
+        if (!isRtcSignal && contactTypeEnum == UserContactTypeEnum.USER) {
+            contact = userContactMapper.findByUserIdAndContactId(contactId, senderUserId);
+            boolean matchedFriend = contact != null
+                    && UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())
+                    && UserContactStatusEnum.FRIEND.getStatus().equals(contact.getStatus());
+            boolean matchedBlocked = contact != null
+                    && UserContactStatusEnum.BLOCK.getStatus().equals(userContact.getStatus())
+                    && UserContactStatusEnum.BE_BLOCKED.getStatus().equals(contact.getStatus());
+            if (!matchedFriend && !matchedBlocked) {
+                throw new AppException("您与对方不是好友关系");
+            }
+            // 拉黑期间双方都不能发起音视频通话（被拉黑方已在前面拦截）
+            if (isCallMessage && !matchedFriend) {
+                throw new AppException("你已将对方拉黑");
+            }
+        }
         if (isCallMessage) {
             if (contactTypeEnum != UserContactTypeEnum.USER) {
                 throw new AppException("目前仅支持好友间音视频通话");
             }
             if (redisUtils.getHeartbeat(contactId) == null) {
                 throw new AppException("对方不在线");
-            }
-        }
-        // 单聊消息一次查出接收方视角的联系人行，同时用于备注和反向好友校验；群聊/信令不需要
-        UserContact contact = null;
-        if (!isRtcSignal && contactTypeEnum == UserContactTypeEnum.USER) {
-            contact = userContactMapper.findByUserIdAndContactId(contactId, senderUserId);
-            if (contact == null
-                    || !UserContactStatusEnum.FRIEND.getStatus().equals(contact.getStatus())) {
-                throw new AppException("您与对方不是好友关系");
             }
         }
         // 插入消息

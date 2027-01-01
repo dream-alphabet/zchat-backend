@@ -17,7 +17,8 @@ public enum ServerMsgTypeEnum {
     UPDATE_GROUP("修改群聊信息", "updateGroup"),
     DELETE_CONTACT("删除联系人/退出群聊", "deleteContact"),
     AI_TYPING("机器人输入中", "aiTyping"),
-    PROFILE_UPDATE("头像或朋友圈背景更新", "profileUpdate");
+    PROFILE_UPDATE("头像或朋友圈背景更新", "profileUpdate"),
+    CONTACT_STATUS_UPDATE("联系人状态更新", "contactStatusUpdate");
 
     private final String desc;
     private final String type;

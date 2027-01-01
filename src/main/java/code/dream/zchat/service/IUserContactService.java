@@ -37,4 +37,10 @@ public interface IUserContactService extends IService<UserContact> {
     void addRobotContact(String userId);
 
     void updateSetting(UpdateContactSettingReq updateContactSettingReq);
+
+    void blockContact(String contactId);
+
+    void unblockContact(String contactId);
+
+    List<UserContactRes> getBlacklist();
 }

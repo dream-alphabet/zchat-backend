@@ -1,6 +1,9 @@
 package code.dream.zchat.service.impl;
 
 import code.dream.zchat.config.AppConfigProperties;
+import code.dream.zchat.entity.enums.FileTypeEnum;
+import code.dream.zchat.entity.po.ChatFile;
+import code.dream.zchat.entity.po.MomentsMedia;
 import code.dream.zchat.entity.po.MomentsPost;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.req.moments.PublishMomentsReq;
@@ -14,6 +17,7 @@ import code.dream.zchat.entity.res.moments.MomentsTimelineRes;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.ChatFileService;
 import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.UserContextUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -283,7 +288,7 @@ class MomentsPostServiceImplTest {
         assertThat(res.getPages()).isEqualTo(2L);
     }
 
-    // 朋友圈只支持图片，其他文件类型拒绝
+    // 朋友圈支持图片/视频，其他文件类型拒绝
     @Test
     void publishUnsupportedFileTypeRejected() {
         PublishMomentsReq req = new PublishMomentsReq();
@@ -297,18 +302,90 @@ class MomentsPostServiceImplTest {
         verify(momentsMediaMapper, never()).insert(any(code.dream.zchat.entity.po.MomentsMedia.class));
     }
 
-    // 客户端还没有视频发布入口，后端先拒绝视频，避免出现无法从 App 发布的数据
+    // 单个 MP4 视频可以发布，媒体类型写为视频(2)
     @Test
-    void publishVideoRejected() {
+    void publishSingleVideoStoresVideoMedia() {
         PublishMomentsReq req = new PublishMomentsReq();
         MockMultipartFile mp4 = new MockMultipartFile("files", "a.mp4", "video/mp4",
                 "video".getBytes(StandardCharsets.UTF_8));
         req.setFiles(List.of(mp4));
+        req.setContent("视频动态");
+        ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
+                "/tmp/a.tmp", "hash", "/tmp", "a.mp4", 5L, FileTypeEnum.VIDEO);
+        when(chatFileService.prepare(any(), any(), any())).thenReturn(prepared);
+        ChatFile saved = new ChatFile();
+        saved.setId(88);
+        when(chatFileService.savePrepared(prepared)).thenReturn(saved);
+        when(momentsPostMapper.insert(any(MomentsPost.class))).thenAnswer(invocation -> {
+            MomentsPost post = invocation.getArgument(0);
+            post.setId(7);
+            return 1;
+        });
+
+        try (MockedStatic<FileTools> mocked = mockStatic(FileTools.class)) {
+            mocked.when(() -> FileTools.sanitizeFileName("a.mp4", 200)).thenReturn("a.mp4");
+            mocked.when(() -> FileTools.validateVideoDuration("/tmp/a.tmp", 60)).thenAnswer(invocation -> null);
+
+            MomentsPostRes res = service.publish(req);
+
+            assertThat(res.getMediaList()).hasSize(1);
+            assertThat(res.getMediaList().get(0).getMediaType()).isEqualTo(2);
+            assertThat(res.getMediaList().get(0).getFileId()).isEqualTo(88);
+            mocked.verify(() -> FileTools.validateVideoDuration("/tmp/a.tmp", 60));
+        }
+        verify(momentsMediaMapper).insert(any(MomentsMedia.class));
+        verify(chatFileService).discard(prepared);
+    }
+
+    @Test
+    void publishMultipleVideosRejected() {
+        PublishMomentsReq req = new PublishMomentsReq();
+        MockMultipartFile first = new MockMultipartFile("files", "a.mp4", "video/mp4", new byte[]{1});
+        MockMultipartFile second = new MockMultipartFile("files", "b.mp4", "video/mp4", new byte[]{1});
+        req.setFiles(List.of(first, second));
 
         assertThatThrownBy(() -> service.publish(req))
                 .isInstanceOf(AppException.class)
-                .hasMessage("暂不支持发布视频");
-        verify(momentsMediaMapper, never()).insert(any(code.dream.zchat.entity.po.MomentsMedia.class));
+                .hasMessage("只能上传一个视频");
+        verify(chatFileService, never()).prepare(any(), any(), any());
+        verify(redisUtils, never()).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void publishVideoWithImagesRejected() {
+        PublishMomentsReq req = new PublishMomentsReq();
+        MockMultipartFile image = new MockMultipartFile("files", "a.jpg", "image/jpeg", new byte[]{1});
+        MockMultipartFile video = new MockMultipartFile("files", "a.mp4", "video/mp4", new byte[]{1});
+        req.setFiles(List.of(image, video));
+
+        assertThatThrownBy(() -> service.publish(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("图片和视频不能同时发布");
+        verify(chatFileService, never()).prepare(any(), any(), any());
+        verify(redisUtils, never()).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void publishOverlongVideoRefundsQuotaAndDiscardsTempFile() {
+        PublishMomentsReq req = new PublishMomentsReq();
+        MockMultipartFile mp4 = new MockMultipartFile("files", "a.mp4", "video/mp4", new byte[]{1});
+        req.setFiles(List.of(mp4));
+        ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
+                "/tmp/a.tmp", "hash", "/tmp", "a.mp4", 1L, FileTypeEnum.VIDEO);
+        when(chatFileService.prepare(any(), any(), any())).thenReturn(prepared);
+
+        try (MockedStatic<FileTools> mocked = mockStatic(FileTools.class)) {
+            mocked.when(() -> FileTools.sanitizeFileName("a.mp4", 200)).thenReturn("a.mp4");
+            mocked.when(() -> FileTools.validateVideoDuration("/tmp/a.tmp", 60))
+                    .thenThrow(new AppException("视频时长不能超过60秒"));
+
+            assertThatThrownBy(() -> service.publish(req))
+                    .isInstanceOf(AppException.class)
+                    .hasMessage("视频时长不能超过60秒");
+        }
+        verify(redisUtils).refundQuota(anyString(), anyString(), eq(1L));
+        verify(chatFileService).discard(prepared);
+        verify(momentsPostMapper, never()).insert(any(MomentsPost.class));
     }
 
     // 发布响应带上创建时间（原来依赖数据库默认值导致返回 null）

@@ -11,9 +11,17 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static code.dream.zchat.constants.Constants.*;
 
@@ -25,6 +33,8 @@ public class FileTools {
     // 头像/群封面/朋友圈背景大小与尺寸上限
     private static final long AVATAR_MAX_SIZE = 5 * 1024 * 1024L;
     private static final int AVATAR_MAX_DIMENSION = 4096;
+    private static final Pattern FFMPEG_DURATION_PATTERN = Pattern.compile(
+            "Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)");
 
     private FileTools() {
     }
@@ -267,6 +277,91 @@ public class FileTools {
     }
 
     /**
+     * 从 ffmpeg -i 的输出解析视频时长（秒），无法解析返回 -1
+     */
+    static double parseFfmpegDurationSeconds(String output) {
+        if (output == null) {
+            return -1;
+        }
+        Matcher matcher = FFMPEG_DURATION_PATTERN.matcher(output);
+        if (!matcher.find()) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(matcher.group(1)) * 3600.0
+                    + Integer.parseInt(matcher.group(2)) * 60.0
+                    + Double.parseDouble(matcher.group(3));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * 构造 ffmpeg 子进程，Linux/macOS 需把 JavaCPP 缓存目录加入动态库搜索路径
+     */
+    private static ProcessBuilder ffmpegProcessBuilder(String ffmpeg, String... args) {
+        List<String> command = new ArrayList<>();
+        command.add(ffmpeg);
+        command.addAll(Arrays.asList(args));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        File dir = new File(ffmpeg).getAbsoluteFile().getParentFile();
+        if (dir != null) {
+            String os = System.getProperty("os.name", "");
+            String key = os.contains("Windows") ? "PATH"
+                    : (os.contains("Mac") ? "DYLD_LIBRARY_PATH" : "LD_LIBRARY_PATH");
+            String current = builder.environment().get(key);
+            builder.environment().put(key, current == null || current.isEmpty()
+                    ? dir.getAbsolutePath()
+                    : dir.getAbsolutePath() + File.pathSeparator + current);
+        }
+        return builder;
+    }
+
+    /**
+     * 通过 ffmpeg 读取视频头信息并校验时长，避免上传超长视频
+     */
+    public static void validateVideoDuration(String savePath, int maxSeconds) {
+        File outputFile = null;
+        Process process = null;
+        try {
+            outputFile = File.createTempFile("zchat-video-duration-", ".log");
+            String ffmpeg = Loader.load(org.bytedeco.ffmpeg.ffmpeg.class);
+            ProcessBuilder builder = ffmpegProcessBuilder(ffmpeg, "-hide_banner", "-i", savePath);
+            builder.redirectErrorStream(true);
+            builder.redirectOutput(outputFile);
+            process = builder.start();
+            process.getOutputStream().close();
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+                throw new AppException("无法读取视频信息");
+            }
+            String output = new String(Files.readAllBytes(outputFile.toPath()), StandardCharsets.UTF_8);
+            double seconds = parseFfmpegDurationSeconds(output);
+            if (seconds < 0) {
+                throw new AppException("无法读取视频信息");
+            }
+            if (seconds > maxSeconds) {
+                throw new AppException("视频时长不能超过" + maxSeconds + "秒");
+            }
+        } catch (AppException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AppException("无法读取视频信息");
+        } catch (IOException e) {
+            throw new AppException("无法读取视频信息");
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+            }
+            if (outputFile != null && outputFile.exists() && !outputFile.delete()) {
+                log.warn("视频时长临时文件清理失败, path: {}", outputFile.getAbsolutePath());
+            }
+        }
+    }
+
+    /**
      * 生成视频封面
      * @param savePath 视频文件保存路径
      * @param fileId 文件id
@@ -286,8 +381,8 @@ public class FileTools {
                 throw new AppException("文件保存失败");
             }
             String ffmpeg = Loader.load(org.bytedeco.ffmpeg.ffmpeg.class);
-            // -ss 放在 -i 前快速 seek；不需要读取进程输出，直接丢弃
-            ProcessBuilder extractBuilder = new ProcessBuilder(ffmpeg, "-ss", "1", "-i", savePath,
+            // -ss 0 取首帧，避免一秒内的短视频 seek 越界后生成不了封面
+            ProcessBuilder extractBuilder = ffmpegProcessBuilder(ffmpeg, "-ss", "0", "-i", savePath,
                     "-frames:v", "1", "-y", "-loglevel", "error", tempFile.getAbsolutePath());
             extractBuilder.redirectErrorStream(true);
             extractBuilder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
@@ -299,12 +394,13 @@ public class FileTools {
                 return;
             }
             int exitCode = process.exitValue();
-            if (exitCode == 0) {
+            if (exitCode == 0 && tempFile.exists()) {
                 moveReplace(tempFile.toPath(), outputFile.toPath());
                 moved = true;
                 log.info("视频封面生成成功: {}", outputPath);
             } else {
-                log.error("视频封面生成失败, videoPath: {}, exitCode: {}", savePath, exitCode);
+                log.error("视频封面生成失败, videoPath: {}, exitCode: {}, outputExists: {}",
+                        savePath, exitCode, tempFile.exists());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

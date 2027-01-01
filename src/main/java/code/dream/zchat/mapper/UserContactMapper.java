@@ -3,6 +3,7 @@ package code.dream.zchat.mapper;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.res.contact.UserContactRes;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 import java.util.List;
@@ -19,7 +20,12 @@ public interface UserContactMapper extends BaseMapper<UserContact> {
     @Select("select * from user_contact where user_id = #{userId} and contact_id = #{contactId}")
     UserContact findByUserIdAndContactId(String userId, String contactId);
 
+    @Select("select * from user_contact where user_id = #{userId} and contact_id = #{contactId} for update")
+    UserContact findByUserIdAndContactIdForUpdate(@Param("userId") String userId, @Param("contactId") String contactId);
+
     List<UserContactRes> getUserContactList(String userId, Integer contactType);
+
+    List<UserContactRes> getBlockedUserList(String userId);
 
     UserContactRes getUserContact(String userId, String contactId, Integer contactType);
 
@@ -40,7 +46,7 @@ public interface UserContactMapper extends BaseMapper<UserContact> {
      * 与该用户有关联的用户 id：好友 + 未解散群里的其他成员，用于头像/背景更新定向推送
      */
     @Select("select distinct contact_id from user_contact "
-            + "where user_id = #{userId} and contact_type = 0 and status = 1 "
+            + "where user_id = #{userId} and contact_type = 0 and status in (1, 4, 5) "
             + "union "
             + "select distinct uc2.user_id from user_contact uc1 "
             + "join user_contact uc2 on uc2.contact_id = uc1.contact_id and uc2.contact_type = 1 and uc2.status = 1 "
