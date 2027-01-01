@@ -91,11 +91,12 @@ public class UserController {
     public Result<String> logout(HttpServletRequest request) {
         String userId = UserContextUtils.getUser().getUserId();
         // 只撤销本次请求携带的 token；旧设备迟到的退出请求不能删除或踢掉新登录
-        if (redisUtils.removeUserTokenIfMatches(userId, request.getHeader(TOKEN_HEADER))) {
+        String token = request.getHeader(TOKEN_HEADER);
+        if (redisUtils.removeUserTokenIfMatches(userId, token)) {
             // 只清除本次 token 自己持有的并发登录短锁，不能删掉新登录正在使用的锁
-            redisUtils.removeLoginLockIfValue(userId, request.getHeader(TOKEN_HEADER));
+            redisUtils.removeLoginLockIfValue(userId, token);
             // 撤销已建立的 WebSocket 连接，退出后不再接收推送
-            channelContextUtils.logout(userId);
+            channelContextUtils.logout(userId, token);
         }
         return Result.success("success");
     }

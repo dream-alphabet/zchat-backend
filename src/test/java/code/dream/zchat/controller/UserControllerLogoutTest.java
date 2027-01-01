@@ -58,7 +58,7 @@ class UserControllerLogoutTest {
         controller.logout(request("t1"));
 
         verify(redisUtils).removeLoginLockIfValue("U1", "t1");
-        verify(channelContextUtils).logout("U1");
+        verify(channelContextUtils).logout("U1", "t1");
     }
 
     @Test
@@ -68,6 +68,6 @@ class UserControllerLogoutTest {
         controller.logout(request("old"));
 
         verify(redisUtils, never()).removeLoginLockIfValue(anyString(), anyString());
-        verify(channelContextUtils, never()).logout(anyString());
+        verify(channelContextUtils, never()).logout(anyString(), anyString());
     }
 }

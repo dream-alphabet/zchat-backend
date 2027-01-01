@@ -82,6 +82,7 @@ class WebsocketHandlerTest {
         when(channelContextUtils.getUserId(channel)).thenReturn("U1");
 
         channel.pipeline().fireUserEventTriggered(handshake("/ws?token=t1", null));
+        verify(channelContextUtils).bindAuthToken(channel, "t1");
         verify(channelContextUtils).addChannel(channel, "U1");
 
         channel.writeInbound(new TextWebSocketFrame("heartbeat"));

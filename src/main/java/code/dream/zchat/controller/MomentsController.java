@@ -85,7 +85,7 @@ public class MomentsController {
     @RateLimit(action = "moments:comments", limit = 60)
     public Result<PageRes<MomentsCommentRes>> getComments(
             @Parameter(description = "动态ID") @PathVariable("postId") Integer postId,
-            @Parameter(description = "页码", example = "1") @RequestParam(defaultValue = "1") @Min(1) int page,
+            @Parameter(description = "页码", example = "1") @RequestParam(defaultValue = "1") @Min(1) @Max(10000) int page,
             @Parameter(description = "每页条数", example = "50") @RequestParam(defaultValue = "50") @Min(1) @Max(200) int pageSize) {
         String userId = UserContextUtils.getUser().getUserId();
         return Result.success(momentsCommentService.getCommentList(postId, userId, page, pageSize));

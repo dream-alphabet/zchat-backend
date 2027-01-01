@@ -42,6 +42,8 @@ public class ChannelContextUtils {
      * 用户id属性键
      */
     private static final AttributeKey<String> USER_ID = AttributeKey.newInstance("userId");
+    // 连接握手时绑定的登录 token，退出时只允许关闭同一 token 的连接
+    private static final AttributeKey<String> AUTH_TOKEN = AttributeKey.newInstance("authToken");
     // 明确由 logout/kick 关闭的连接，lastOffTime 已由关闭方写入，close 时不能再用更晚时间覆盖
     private static final AttributeKey<Boolean> LOGOUT_CLOSED = AttributeKey.newInstance("logoutClosed");
     // 连接最后一次收到客户端消息/心跳的时间，用于新登录踢掉失联连接时确定真实下线时间
@@ -141,6 +143,10 @@ public class ChannelContextUtils {
     // 客户端有效消息/心跳到达时刷新连接活跃时间
     public void markChannelActive(Channel channel) {
         channel.attr(LAST_ACTIVE_AT).set(System.currentTimeMillis());
+    }
+
+    public void bindAuthToken(Channel channel, String token) {
+        channel.attr(AUTH_TOKEN).set(token);
     }
 
     // 异步初始化：加载群推送组、保存心跳、推送未读数量
@@ -255,21 +261,25 @@ public class ChannelContextUtils {
     /**
      * 退出登录：关闭该用户当前连接并删除心跳，撤销推送通道
      */
-    public void logout(String userId) {
-        closeCurrentChannel(userId, true);
+    public void logout(String userId, String token) {
+        closeCurrentChannel(userId, true, token);
     }
 
     /**
      * 新登录踢掉旧连接：只关闭连接，不把新登录时间写成 lastOffTime
      */
     public void kickOldChannel(String userId) {
-        closeCurrentChannel(userId, false);
+        closeCurrentChannel(userId, false, null);
     }
 
-    private void closeCurrentChannel(String userId, boolean explicitLogout) {
+    private void closeCurrentChannel(String userId, boolean explicitLogout, String requiredToken) {
         synchronized (userLock(userId)) {
             Channel channel = USER_CHANNELS.get(userId);
             if (channel != null) {
+                // 迟到的旧 token 退出不能关闭新登录建立的连接
+                if (requiredToken != null && !requiredToken.equals(channel.attr(AUTH_TOKEN).get())) {
+                    return;
+                }
                 Boolean alreadyClosed = channel.attr(LOGOUT_CLOSED).get();
                 channel.attr(LOGOUT_CLOSED).set(Boolean.TRUE);
                 // 明确告知客户端登录态失效，前端收到 4001 后停止重连并回登录页

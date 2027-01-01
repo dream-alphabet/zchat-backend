@@ -85,7 +85,7 @@ class ChannelContextUtilsTest {
     // 离线退出登录不应重置下线时间，否则待读消息会被当成已读
     @Test
     void logoutWithoutChannelDoesNotHideOfflineMessages() {
-        utils.logout("U9");
+        utils.logout("U9", "T9");
 
         verify(userMapper, never()).updateById(any(code.dream.zchat.entity.po.User.class));
     }
@@ -94,10 +94,11 @@ class ChannelContextUtilsTest {
     @Test
     void logoutThenCloseDoesNotOverwriteLastOffTime() {
         EmbeddedChannel channel = new EmbeddedChannel();
+        utils.bindAuthToken(channel, "T3");
         utils.addChannel(channel, "U3").join();
         clearInvocations(userMapper);
 
-        utils.logout("U3");
+        utils.logout("U3", "T3");
         utils.removeChannel(channel);
 
         verify(userMapper, times(1)).updateById(any(code.dream.zchat.entity.po.User.class));
@@ -128,13 +129,29 @@ class ChannelContextUtilsTest {
     @Test
     void kickAfterLogoutDoesNotOverwriteOfflineTime() {
         EmbeddedChannel channel = new EmbeddedChannel();
+        utils.bindAuthToken(channel, "T5");
         utils.addChannel(channel, "U5").join();
-        utils.logout("U5");
+        utils.logout("U5", "T5");
         clearInvocations(userMapper);
 
         utils.kickOldChannel("U5");
         utils.removeChannel(channel);
 
+        verify(userMapper, never()).updateById(any(code.dream.zchat.entity.po.User.class));
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void logoutWithStaleTokenKeepsCurrentChannel() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        utils.bindAuthToken(channel, "new-token");
+        utils.addChannel(channel, "U6").join();
+        clearInvocations(redisUtils, userMapper);
+
+        utils.logout("U6", "old-token");
+
+        assertThat(channel.isOpen()).isTrue();
+        verify(redisUtils, never()).removeHeartbeat("U6");
         verify(userMapper, never()).updateById(any(code.dream.zchat.entity.po.User.class));
         channel.finishAndReleaseAll();
     }

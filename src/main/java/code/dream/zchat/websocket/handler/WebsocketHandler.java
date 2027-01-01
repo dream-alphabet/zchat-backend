@@ -102,6 +102,7 @@ public class WebsocketHandler extends SimpleChannelInboundHandler<TextWebSocketF
             // 解析userInfo
             User user = JSONUtil.toBean(userInfo, User.class);
             ctx.channel().attr(TOKEN).set(token);
+            channelContextUtils.bindAuthToken(ctx.channel(), token);
             channelContextUtils.addChannel(ctx.channel(), user.getUserId());
         }
     }

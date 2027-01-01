@@ -13,6 +13,7 @@ import lombok.Data;
 public class ApplyListReq {
     @NotNull
     @Min(value = 1, message = "页码必须大于0")
+    @Max(value = 10000, message = "页码不能超过10000")
     @Schema(description = "页码")
     private Integer page;
     @NotNull
