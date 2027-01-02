@@ -41,6 +41,16 @@ public class ChatFileService {
     }
 
     /**
+     * 分片合并后的已落盘临时文件：流式计算哈希后复用去重保存流程
+     */
+    public PreparedFile prepare(File tempFile, String originalFilename, FileTypeEnum fileType, String folder) {
+        String targetDir = appConfigProperties.getFileFolder() + "/" + folder;
+        String hash = FileTools.hashFile(tempFile.getPath());
+        String filename = FileTools.sanitizeFileName(originalFilename, 200);
+        return new PreparedFile(tempFile.getPath(), hash, targetDir, filename, tempFile.length(), fileType);
+    }
+
+    /**
      * 清理未被 savePrepared 消费的临时文件（已写入数据库逻辑后临时文件会被改名，不存在则忽略）
      */
     public void discard(PreparedFile prepared) {

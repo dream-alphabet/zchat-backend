@@ -14,6 +14,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -23,6 +24,8 @@ class ChatFileCleanupTaskTest {
 
     @Mock
     ChatFileMapper chatFileMapper;
+    @Mock
+    IGroupFileService groupFileService;
 
     @TempDir
     Path tempDir;
@@ -32,7 +35,7 @@ class ChatFileCleanupTaskTest {
     void noOrphansDoesNotScanOrDelete() throws Exception {
         AppConfigProperties props = new AppConfigProperties();
         props.setFileFolder(tempDir.toString());
-        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props);
+        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props, groupFileService);
         Path messages = Files.createDirectories(tempDir.resolve("messages"));
         Path file = Files.write(messages.resolve("7.jpg"), new byte[]{1});
         when(chatFileMapper.selectOrphanIds(500)).thenReturn(List.of());
@@ -48,7 +51,7 @@ class ChatFileCleanupTaskTest {
     void deletesOrphanRowAndDiskFilesOnly() throws Exception {
         AppConfigProperties props = new AppConfigProperties();
         props.setFileFolder(tempDir.toString());
-        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props);
+        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props, groupFileService);
         Path messages = Files.createDirectories(tempDir.resolve("messages"));
         Path moments = Files.createDirectories(tempDir.resolve("moments"));
         Path video = Files.write(messages.resolve("5.mp4"), new byte[]{1});
@@ -72,7 +75,7 @@ class ChatFileCleanupTaskTest {
     void keepsDiskFilesWhenRowNoLongerOrphan() throws Exception {
         AppConfigProperties props = new AppConfigProperties();
         props.setFileFolder(tempDir.toString());
-        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props);
+        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props, groupFileService);
         Path messages = Files.createDirectories(tempDir.resolve("messages"));
         Path file = Files.write(messages.resolve("8.txt"), new byte[]{1});
         when(chatFileMapper.selectOrphanIds(500)).thenReturn(List.of(8));
@@ -87,7 +90,7 @@ class ChatFileCleanupTaskTest {
     void deletesExtensionlessOrphanFile() throws Exception {
         AppConfigProperties props = new AppConfigProperties();
         props.setFileFolder(tempDir.toString());
-        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props);
+        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props, groupFileService);
         Path messages = Files.createDirectories(tempDir.resolve("messages"));
         Path file = Files.write(messages.resolve("9"), new byte[]{1});
         when(chatFileMapper.selectOrphanIds(500)).thenReturn(List.of(9), List.of());
@@ -103,7 +106,7 @@ class ChatFileCleanupTaskTest {
     void deletesOnlyStaleTempFiles() throws Exception {
         AppConfigProperties props = new AppConfigProperties();
         props.setFileFolder(tempDir.toString());
-        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props);
+        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props, groupFileService);
         Path messages = Files.createDirectories(tempDir.resolve("messages"));
         Path moments = Files.createDirectories(tempDir.resolve("moments"));
         Path background = Files.createDirectories(tempDir.resolve("moments_background"));
@@ -131,5 +134,34 @@ class ChatFileCleanupTaskTest {
         assertThat(formal).exists();
         assertThat(formalAvatar).exists();
         assertThat(formalBackground).exists();
+    }
+
+    @Test
+    void deletesGroupFileOrphansAndStaleGroupUploadDirs() throws Exception {
+        AppConfigProperties props = new AppConfigProperties();
+        props.setFileFolder(tempDir.toString());
+        ChatFileCleanupTask task = new ChatFileCleanupTask(chatFileMapper, props, groupFileService);
+        Path groupFiles = Files.createDirectories(tempDir.resolve("group_files"));
+        Path orphan = Files.write(groupFiles.resolve("12.mp4"), new byte[]{1});
+        long old = System.currentTimeMillis() - 2 * 24 * 60 * 60 * 1000L;
+        Path oldGroupTemp = Files.write(groupFiles.resolve(".upload_old.tmp"), new byte[]{2});
+        assertThat(oldGroupTemp.toFile().setLastModified(old)).isTrue();
+        Path oldDir = Files.createDirectories(tempDir.resolve("group_upload_temp/oldId"));
+        Path oldPart = Files.write(oldDir.resolve("0.part"), new byte[]{3});
+        assertThat(oldDir.toFile().setLastModified(old)).isTrue();
+        Path freshDir = Files.createDirectories(tempDir.resolve("group_upload_temp/freshId"));
+        Files.writeString(freshDir.resolve("0.part"), "x");
+        when(chatFileMapper.selectOrphanIds(500)).thenReturn(List.of(12), List.of());
+        when(chatFileMapper.deleteOrphanById(12)).thenReturn(1);
+
+        task.cleanupOrphans();
+        task.cleanupStaleTempFiles();
+
+        assertThat(orphan).doesNotExist();
+        assertThat(oldGroupTemp).doesNotExist();
+        assertThat(oldDir).doesNotExist();
+        assertThat(oldPart).doesNotExist();
+        assertThat(freshDir).exists();
+        verify(groupFileService).cleanupExpiredUploads(anyLong());
     }
 }

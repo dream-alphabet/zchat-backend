@@ -94,6 +94,24 @@ public class FileTools {
     }
 
     /**
+     * 流式计算已落盘文件的 MD5
+     */
+    public static String hashFile(String path) {
+        try (java.io.InputStream in = Files.newInputStream(java.nio.file.Path.of(path))) {
+            MessageDigest digest = MessageDigest.getInstance("MD5");
+            byte[] buffer = new byte[8192];
+            int len;
+            while ((len = in.read(buffer)) != -1) {
+                digest.update(buffer, 0, len);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (IOException | NoSuchAlgorithmException e) {
+            log.error("文件哈希计算失败, path: {}", path, e);
+            throw new AppException("文件保存失败");
+        }
+    }
+
+    /**
      * 将临时文件改名为最终文件（数据库主键确定后调用，同目录移动很快）
      */
     public static String targetPath(String target, Integer fileId, String originalFilename) {

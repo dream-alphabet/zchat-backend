@@ -51,6 +51,9 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     private final UserContactApplyMapper userContactApplyMapper;
     private final AppConfigProperties appConfigProperties;
     private final ChatMessageMapper chatMessageMapper;
+    private final GroupFileMapper groupFileMapper;
+    private final GroupFileFolderMapper groupFileFolderMapper;
+    private final GroupFileUploadMapper groupFileUploadMapper;
 
     @Override
     @Transactional
@@ -200,6 +203,10 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         chatSessionUserMapper.deleteSessionUser(currUserId, groupId);
         // 删除所有群聊申请
         userContactApplyMapper.deleteByGroupId(groupId);
+        // 清理群文件与文件夹记录，共享 chat_file/磁盘由孤儿清理回收
+        groupFileMapper.deleteByGroupId(groupId);
+        groupFileFolderMapper.deleteByGroupId(groupId);
+        groupFileUploadMapper.deleteByGroupId(groupId);
         // 新增一个系统通知("群聊已解散")
         ChatMessageRes res = insertGroupSystemMsg(groupId, sessionId, currUserId, group, "群聊已解散");
         // 通知其他群成员群聊已解散

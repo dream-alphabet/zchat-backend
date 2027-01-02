@@ -6,6 +6,7 @@ import code.dream.zchat.entity.enums.UserContactStatusEnum;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.mapper.ChatFavoriteMapper;
 import code.dream.zchat.mapper.ChatMessageMapper;
+import code.dream.zchat.mapper.GroupFileMapper;
 import code.dream.zchat.mapper.MomentsPostMapper;
 import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.utils.RedisUtils;
@@ -37,6 +38,8 @@ class FileControllerTest {
     AppConfigProperties appConfigProperties;
     @Mock
     ChatFavoriteMapper chatFavoriteMapper;
+    @Mock
+    GroupFileMapper groupFileMapper;
 
     FileController controller;
 
@@ -45,7 +48,7 @@ class FileControllerTest {
         // 清空 FileController 的静态缓存，避免用例之间互相污染
         org.springframework.test.util.ReflectionTestUtils.invokeMethod(FileController.class, "clearAccessCache");
         controller = new FileController(redisUtils, chatMessageMapper,
-                momentsPostMapper, userContactMapper, appConfigProperties, chatFavoriteMapper);
+                momentsPostMapper, userContactMapper, appConfigProperties, chatFavoriteMapper, groupFileMapper);
     }
 
     // 头像登录即可访问；消息文件只允许会话参与者访问
@@ -171,5 +174,16 @@ class FileControllerTest {
         assertThat(controller.canAccess("moments_background", "U1.jpg", "U3")).isFalse();
         reverse.setPermission(ContactPermissionEnum.ONLY_CHAT.getPermission());
         assertThat(controller.canAccess("moments_background", "U1.jpg", "U2")).isFalse();
+    }
+
+    // 群文件实时校验成员身份，每次请求都回源，保证退群/解散后立即失效
+    @Test
+    void groupFileAccessIsLiveAndBypassesCache() {
+        when(groupFileMapper.countFileAccess(30, "U1")).thenReturn(1, 0);
+
+        assertThat(controller.canAccessCached("group_files", "30.jpg", "U1")).isTrue();
+        assertThat(controller.canAccessCached("group_files", "30.jpg", "U1")).isFalse();
+        verify(groupFileMapper, org.mockito.Mockito.times(2)).countFileAccess(30, "U1");
+        assertThat(controller.canAccess("group_files", "30", "U2")).isFalse();
     }
 }

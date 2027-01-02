@@ -191,4 +191,36 @@ class ChatFileServiceTest {
         assertThat(saved.getId()).isEqualTo(3);
         assertThat(Files.exists(tempDir.resolve("messages").resolve("3"))).isTrue();
     }
+
+    // 已合并落盘的临时文件可直接计算哈希并复用去重保存流程
+    @Test
+    void prepareFromExistingFileHashesAndSaves() throws Exception {
+        Files.createDirectories(tempDir.resolve("group_files"));
+        Path merged = tempDir.resolve("merged.tmp");
+        Files.writeString(merged, "hello");
+        when(chatFileMapper.getByHashAndSizeForUpdate(anyString(), anyLong())).thenReturn(null);
+        when(chatFileMapper.insert(any(ChatFile.class))).thenAnswer(inv -> {
+            ((ChatFile) inv.getArgument(0)).setId(2);
+            return 1;
+        });
+
+        ChatFileService.PreparedFile prepared =
+                service.prepare(merged.toFile(), "b.txt", FileTypeEnum.FILE, "group_files");
+        ChatFile saved = service.savePrepared(prepared);
+
+        assertThat(prepared.hash()).isEqualTo("5d41402abc4b2a76b9719d911017c592");
+        assertThat(prepared.originalFilename()).isEqualTo("b.txt");
+        assertThat(saved.getId()).isEqualTo(2);
+        assertThat(Files.exists(tempDir.resolve("group_files").resolve("2.txt"))).isTrue();
+    }
+
+    // 临时文件已不存在时给出统一保存失败提示
+    @Test
+    void prepareFromMissingFileFails() {
+        Path missing = tempDir.resolve("missing.tmp");
+
+        assertThatThrownBy(() -> service.prepare(missing.toFile(), "b.txt", FileTypeEnum.FILE, "group_files"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("文件保存失败");
+    }
 }

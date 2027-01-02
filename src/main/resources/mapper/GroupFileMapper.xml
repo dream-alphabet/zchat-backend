@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="code.dream.zchat.mapper.GroupFileMapper">
+    <sql id="fileWhere">
+        gf.group_id = #{groupId}
+        <choose>
+            <when test="searchAll">
+                and gf.file_name like concat('%', #{keyword}, '%') escape '\\'
+            </when>
+            <when test="folderId != null">
+                and gf.folder_id = #{folderId}
+            </when>
+            <otherwise>
+                and gf.folder_id is null
+            </otherwise>
+        </choose>
+    </sql>
+
+    <select id="countFiles" resultType="long">
+        select count(1) from group_file gf
+        where
+        <include refid="fileWhere"/>
+    </select>
+
+    <select id="selectFileList" resultType="code.dream.zchat.entity.res.groupfile.GroupFileRes">
+        select gf.id as id,
+               gf.folder_id as folderId,
+               f.folder_name as folderName,
+               gf.file_id as fileId,
+               gf.file_name as fileName,
+               gf.file_size as fileSize,
+               gf.file_type as fileType,
+               gf.uploader_id as uploaderId,
+               gf.uploader_name as uploaderName,
+               gf.create_time as createTime,
+               gf.update_time as updateTime
+        from group_file gf
+        left join group_file_folder f on f.id = gf.folder_id
+        where
+        <include refid="fileWhere"/>
+        order by
+        <choose>
+            <when test="sort == 'name_asc'">gf.file_name asc, gf.id desc</when>
+            <when test="sort == 'size_desc'">gf.file_size desc, gf.id desc</when>
+            <otherwise>gf.create_time desc, gf.id desc</otherwise>
+        </choose>
+        limit #{offset}, #{limit}
+    </select>
+
+    <select id="sumSizeByGroup" resultType="long">
+        select coalesce(sum(file_size), 0) from group_file where group_id = #{groupId}
+    </select>
+</mapper>

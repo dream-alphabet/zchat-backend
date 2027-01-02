@@ -20,6 +20,8 @@ import static code.dream.zchat.constants.Constants.MESSAGE_FOLDER;
 import static code.dream.zchat.constants.Constants.MOMENTS_FOLDER;
 import static code.dream.zchat.constants.Constants.AVATAR_FOLDER;
 import static code.dream.zchat.constants.Constants.MOMENTS_BACKGROUND_FOLDER;
+import static code.dream.zchat.constants.Constants.GROUP_FILE_FOLDER;
+import static code.dream.zchat.constants.Constants.GROUP_UPLOAD_TEMP_FOLDER;
 
 /**
  * 定期清理没有任何消息/快照/朋友圈引用的 chat_file 记录及本地磁盘文件
@@ -40,11 +42,13 @@ public class ChatFileCleanupTask {
 
     private final ChatFileMapper chatFileMapper;
     private final AppConfigProperties appConfigProperties;
+    private final IGroupFileService groupFileService;
 
     @Scheduled(cron = "0 30 3 * * *")
     public void cleanupOrphans() {
         Map<Integer, List<File>> messages = null;
         Map<Integer, List<File>> moments = null;
+        Map<Integer, List<File>> groupFiles = null;
         boolean indexesBuilt = false;
         for (int batch = 0; batch < MAX_BATCHES; batch++) {
             List<Integer> ids = chatFileMapper.selectOrphanIds(BATCH_SIZE);
@@ -55,6 +59,7 @@ public class ChatFileCleanupTask {
                 // 有孤儿时才列目录建索引，整个清理过程只列一次，批次间复用同一份 id -> 文件索引
                 messages = indexDir(new File(appConfigProperties.getFileFolder(), MESSAGE_FOLDER));
                 moments = indexDir(new File(appConfigProperties.getFileFolder(), MOMENTS_FOLDER));
+                groupFiles = indexDir(new File(appConfigProperties.getFileFolder(), GROUP_FILE_FOLDER));
                 indexesBuilt = true;
             }
             boolean progressed = false;
@@ -68,6 +73,7 @@ public class ChatFileCleanupTask {
                 progressed = true;
                 deleteIndexed(messages, id);
                 deleteIndexed(moments, id);
+                deleteIndexed(groupFiles, id);
                 FileController.evictFile(id);
             }
             if (!progressed) {
@@ -82,11 +88,16 @@ public class ChatFileCleanupTask {
     // 单独清理进程异常退出残留的上传/封面临时文件（正式文件索引不匹配这些名字）
     @Scheduled(cron = "0 45 3 * * *")
     public void cleanupStaleTempFiles() {
-        long cutoff = System.currentTimeMillis() - TEMP_FILE_MAX_AGE_MS;
+        long now = System.currentTimeMillis();
+        long cutoff = now - TEMP_FILE_MAX_AGE_MS;
+        groupFileService.cleanupExpiredUploads(now);
         cleanupTempDir(new File(appConfigProperties.getFileFolder(), AVATAR_FOLDER), cutoff);
         cleanupTempDir(new File(appConfigProperties.getFileFolder(), MESSAGE_FOLDER), cutoff);
         cleanupTempDir(new File(appConfigProperties.getFileFolder(), MOMENTS_FOLDER), cutoff);
         cleanupTempDir(new File(appConfigProperties.getFileFolder(), MOMENTS_BACKGROUND_FOLDER), cutoff);
+        cleanupTempDir(new File(appConfigProperties.getFileFolder(), GROUP_FILE_FOLDER), cutoff);
+        cleanupGroupUploadTempDirs(new File(appConfigProperties.getFileFolder(), GROUP_UPLOAD_TEMP_FOLDER),
+                cutoff);
     }
 
     private void cleanupTempDir(File dir, long cutoff) {
@@ -105,6 +116,36 @@ public class ChatFileCleanupTask {
                 log.warn("临时文件删除失败, path: {}", file.getAbsolutePath());
             }
         }
+    }
+
+    private void cleanupGroupUploadTempDirs(File dir, long cutoff) {
+        File[] dirs = dir.listFiles();
+        if (dirs == null) {
+            return;
+        }
+        for (File sub : dirs) {
+            if (!sub.isDirectory() || sub.lastModified() >= cutoff) {
+                continue;
+            }
+            if (!deleteRecursively(sub)) {
+                log.warn("群文件分片目录清理失败, path: {}", sub.getAbsolutePath());
+            }
+        }
+    }
+
+    private boolean deleteRecursively(File file) {
+        if (!file.exists()) {
+            return true;
+        }
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (!deleteRecursively(child)) {
+                    return false;
+                }
+            }
+        }
+        return file.delete();
     }
 
     // 把目录下的文件名按文件 id 建索引（{id}.ext 与 {id}_cover.jpg 归到同一个 id）

@@ -39,4 +39,13 @@ public enum FileTypeEnum {
         }
         return FILE;
     }
+
+    public static FileTypeEnum fromType(Integer type) {
+        for (FileTypeEnum value : values()) {
+            if (value.type.equals(type)) {
+                return value;
+            }
+        }
+        return FILE;
+    }
 }

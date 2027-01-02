@@ -47,6 +47,16 @@ public class Constants {
     public static final String MOMENTS_FOLDER = "moments";
     // 朋友圈背景存放目录
     public static final String MOMENTS_BACKGROUND_FOLDER = "moments_background";
+    // 群文件存放目录
+    public static final String GROUP_FILE_FOLDER = "group_files";
+    // 群文件上传分片临时目录
+    public static final String GROUP_UPLOAD_TEMP_FOLDER = "group_upload_temp";
+    // 群文件分片大小（2MiB）
+    public static final int GROUP_FILE_CHUNK_BYTES = 2 * 1024 * 1024;
+    // 单个群的文件总容量上限（2GiB）
+    public static final long GROUP_FILE_QUOTA_BYTES = 2L * 1024 * 1024 * 1024;
+    // 群文件上传会话有效期（24小时，滑动续期）
+    public static final long GROUP_FILE_UPLOAD_EXPIRE_MS = 24L * 60 * 60 * 1000;
     // 消息撤回时间限制(5分钟)
     public static final long RECALL_MESSAGE_LIMIT = 5 * 60 * 1000L;
     // 每个用户每分钟上传总流量上限（聊天文件与朋友圈共用同一 Redis 计数）

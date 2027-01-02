@@ -44,6 +44,12 @@ class GroupServiceImplTest {
     AppConfigProperties appConfigProperties;
     @Mock
     ChatMessageMapper chatMessageMapper;
+    @Mock
+    GroupFileMapper groupFileMapper;
+    @Mock
+    GroupFileFolderMapper groupFileFolderMapper;
+    @Mock
+    GroupFileUploadMapper groupFileUploadMapper;
 
     GroupServiceImpl service;
 
@@ -54,7 +60,8 @@ class GroupServiceImplTest {
                         new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
                 Group.class);
         service = new GroupServiceImpl(chatSessionMapper, chatSessionUserMapper, userContactMapper,
-                channelContextUtils, userContactApplyMapper, appConfigProperties, chatMessageMapper);
+                channelContextUtils, userContactApplyMapper, appConfigProperties, chatMessageMapper,
+                groupFileMapper, groupFileFolderMapper, groupFileUploadMapper);
         ReflectionTestUtils.setField(service, "baseMapper", groupMapper);
         User user = new User();
         user.setUserId("U1");
@@ -200,5 +207,26 @@ class GroupServiceImplTest {
         verify(groupMapper, never()).update(any());
         verifyNoInteractions(chatMessageMapper);
         verify(channelContextUtils, never()).updateGroup(any(), any(), any(), any());
+    }
+
+    // 解散群聊时清理群文件与文件夹记录，共享文件实体交给孤儿清理任务
+    @Test
+    void dissolveDeletesGroupFileRecords() {
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(
+                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
+                code.dream.zchat.entity.po.ChatSession.class);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupName("g");
+        group.setGroupOwnerId("U1");
+        group.setStatus(0);
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+
+        service.dissolve("G1");
+
+        verify(groupFileMapper).deleteByGroupId("G1");
+        verify(groupFileFolderMapper).deleteByGroupId("G1");
+        verify(groupFileUploadMapper).deleteByGroupId("G1");
     }
 }

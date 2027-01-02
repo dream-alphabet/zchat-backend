@@ -10,6 +10,7 @@ import code.dream.zchat.exception.UnauthorizedException;
 import code.dream.zchat.interceptor.AllowPass;
 import code.dream.zchat.mapper.ChatFavoriteMapper;
 import code.dream.zchat.mapper.ChatMessageMapper;
+import code.dream.zchat.mapper.GroupFileMapper;
 import code.dream.zchat.mapper.MomentsPostMapper;
 import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.utils.RedisUtils;
@@ -92,6 +93,7 @@ public class FileController {
     private final UserContactMapper userContactMapper;
     private final AppConfigProperties appConfigProperties;
     private final ChatFavoriteMapper chatFavoriteMapper;
+    private final GroupFileMapper groupFileMapper;
 
     @AllowPass
     @GetMapping("/file/{folder}/{name}")
@@ -146,6 +148,10 @@ public class FileController {
     boolean canAccessCached(String folder, String name, String userId) {
         if ("avatar".equals(folder)) {
             return true;
+        }
+        // 群成员身份可能随时变化，不走 10 秒缓存
+        if (code.dream.zchat.constants.Constants.GROUP_FILE_FOLDER.equals(folder)) {
+            return canAccess(folder, name, userId);
         }
         String key = userId + "|" + folder + "|" + name;
         long now = System.currentTimeMillis();
@@ -243,7 +249,8 @@ public class FileController {
         if ("moments_background".equals(folder)) {
             return canAccessBackground(name, userId);
         }
-        if (!"messages".equals(folder) && !"moments".equals(folder)) {
+        if (!"messages".equals(folder) && !"moments".equals(folder)
+                && !code.dream.zchat.constants.Constants.GROUP_FILE_FOLDER.equals(folder)) {
             return false;
         }
         Integer fileId = parseFileId(name);
@@ -254,6 +261,9 @@ public class FileController {
             return chatMessageMapper.countDirectFileAccess(fileId, userId) > 0
                     || chatMessageMapper.countSnapshotFileAccess(fileId, userId) > 0
                     || chatFavoriteMapper.countFileAccess(fileId, userId) > 0;
+        }
+        if (code.dream.zchat.constants.Constants.GROUP_FILE_FOLDER.equals(folder)) {
+            return groupFileMapper.countFileAccess(fileId, userId) > 0;
         }
         // 单条 SQL 判权，避免按 media/动态/联系人逐条查询的 N+1
         return momentsPostMapper.countAccessibleMomentsFile(fileId, userId) > 0;
