@@ -697,41 +697,49 @@ public class UserContactServiceImpl extends ServiceImpl<UserContactMapper, UserC
                 contactInfoRes.setCanViewMoments(canViewMoments);
             }
         }
-        // 设置会话id
-        contactInfoRes.setSessionId(StringTools.getChatSessionId(new String[]{currUser.getUserId(), contact.getUserId()}));
+        // 非好友只返回添加联系人所需的最小资料，不暴露会话标识
+        if (userContact != null && UserContactStatusEnum.isFriendOrBlocked(userContact.getStatus())) {
+            contactInfoRes.setSessionId(StringTools.getChatSessionId(new String[]{currUser.getUserId(), contact.getUserId()}));
+        }
         return contactInfoRes;
     }
 
     private ContactInfoRes getGroupContactInfo(Group group) {
+        User currUser = UserContextUtils.getUser();
+        // 获取联系人状态，非成员/非好友只能看到有限资料
+        UserContact userContact = userContactMapper.findByUserIdAndContactId(currUser.getUserId(), group.getGroupId());
+        boolean member = userContact != null
+                && UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus());
+        if (!member && !GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+            return null;
+        }
         ContactInfoRes contactInfoRes = new ContactInfoRes();
         contactInfoRes.setContactId(group.getGroupId());
         contactInfoRes.setContactType(UserContactTypeEnum.GROUP.getType());
         contactInfoRes.setContactName(group.getGroupName());
         contactInfoRes.setContactStatus(UserContactStatusEnum.NOT_FRIEND.getStatus());
-        contactInfoRes.setGroupStatus(group.getStatus());
-        User currUser = UserContextUtils.getUser();
-        // 获取联系人状态，如果为空，说明不是好友关系
-        UserContact userContact = userContactMapper.findByUserIdAndContactId(currUser.getUserId(), group.getGroupId());
         if (userContact != null) {
             contactInfoRes.setContactStatus(userContact.getStatus());
             // 如果是好友并且设置了备注
-            if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())
-                    && !StringTools.isEmpty(userContact.getRemark())) {
+            if (member && !StringTools.isEmpty(userContact.getRemark())) {
                 contactInfoRes.setContactName(userContact.getRemark());
             }
             // 群聊也支持消息免打扰
-            if (UserContactStatusEnum.FRIEND.getStatus().equals(userContact.getStatus())) {
+            if (member) {
                 contactInfoRes.setDisturb(userContact.getDisturb());
             }
         }
-        // 获取群聊总人数
-        LambdaQueryWrapper<UserContact> queryWrapper = new LambdaQueryWrapper<>();
-        queryWrapper.eq(UserContact::getContactId, group.getGroupId());
-        queryWrapper.eq(UserContact::getStatus, UserContactStatusEnum.FRIEND.getStatus());
-        Long count = userContactMapper.selectCount(queryWrapper);
-        contactInfoRes.setMemberCount(count.intValue());
-        // 设置会话id
-        contactInfoRes.setSessionId(StringTools.getGroupChatSessionId(group.getGroupId()));
+        // 群状态、成员数和会话标识只对群成员返回
+        if (member) {
+            contactInfoRes.setGroupStatus(group.getStatus());
+            LambdaQueryWrapper<UserContact> queryWrapper = new LambdaQueryWrapper<>();
+            queryWrapper.eq(UserContact::getContactType, UserContactTypeEnum.GROUP.getType());
+            queryWrapper.eq(UserContact::getContactId, group.getGroupId());
+            queryWrapper.eq(UserContact::getStatus, UserContactStatusEnum.FRIEND.getStatus());
+            Long count = userContactMapper.selectCount(queryWrapper);
+            contactInfoRes.setMemberCount(count.intValue());
+            contactInfoRes.setSessionId(StringTools.getGroupChatSessionId(group.getGroupId()));
+        }
         return contactInfoRes;
     }
 }

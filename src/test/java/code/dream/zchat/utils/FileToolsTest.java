@@ -57,6 +57,50 @@ class FileToolsTest {
         assertThat(Files.exists(tempDir.resolve("U1.jpg"))).isFalse();
     }
 
+    // 聊天/朋友圈图片按 8192 上限预检，正常图片放行
+    @Test
+    void chatAndMomentsImageDimensionChecked() throws Exception {
+        MockMultipartFile oversized = new MockMultipartFile("file", "wide.png", "image/png", png(8193, 1));
+        assertThatThrownBy(() -> FileTools.validateImageDimensions(oversized))
+                .isInstanceOf(AppException.class)
+                .hasMessage("图片尺寸不能超过8192x8192");
+
+        MockMultipartFile normal = new MockMultipartFile("file", "ok.png", "image/png", png(16, 16));
+        FileTools.validateImageDimensions(normal);
+
+        MockMultipartFile webp = new MockMultipartFile("file", "photo.webp", "image/webp", new byte[]{1, 2, 3});
+        FileTools.validateImageDimensions(webp);
+    }
+
+    // 零帧 GIF 会让 ImageIO 读取宽高时抛 IndexOutOfBoundsException，应转成可读的 400 文案
+    @Test
+    void malformedGifRejectedWithReadableMessage() {
+        byte[] gif = new byte[]{
+                'G', 'I', 'F', '8', '9', 'a',
+                1, 0, 1, 0, (byte) 0x80, 0, 0,
+                0, 0, 0, (byte) 0xff, (byte) 0xff, (byte) 0xff,
+                0x3b
+        };
+        MockMultipartFile broken = new MockMultipartFile("file", "broken.gif", "image/gif", gif);
+        assertThatThrownBy(() -> FileTools.validateImageDimensions(broken))
+                .isInstanceOf(AppException.class)
+                .hasMessage("无法读取图片文件");
+    }
+
+    // 群文件合并后的文件同样按 8192 上限预检
+    @Test
+    void imageFileDimensionCheckedForGroupUpload() throws Exception {
+        Path bomb = tempDir.resolve("bomb.png");
+        Files.write(bomb, png(8193, 1));
+        assertThatThrownBy(() -> FileTools.validateImageDimensions(bomb.toFile()))
+                .isInstanceOf(AppException.class)
+                .hasMessage("图片尺寸不能超过8192x8192");
+
+        Path normal = tempDir.resolve("ok.png");
+        Files.write(normal, png(16, 16));
+        FileTools.validateImageDimensions(normal.toFile());
+    }
+
     // 正常小图保存为 jpg
     @Test
     void smallAvatarSaved() throws Exception {

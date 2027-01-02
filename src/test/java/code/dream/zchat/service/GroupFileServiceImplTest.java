@@ -49,6 +49,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.lang.reflect.Method;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -56,6 +58,8 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+
+import javax.imageio.ImageIO;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -539,6 +543,7 @@ class GroupFileServiceImplTest {
         stubMember();
         long fileSize = 2L * 1024 * 1024 + 10;
         GroupFileUpload s = session("up1", 0, 2, fileSize);
+        when(groupFileUploadMapper.selectById("up1")).thenReturn(s);
         when(groupFileUploadMapper.selectByUploadIdForUpdate("up1")).thenReturn(s);
 
         MockMultipartFile first = chunkOf(2 * 1024 * 1024);
@@ -570,6 +575,7 @@ class GroupFileServiceImplTest {
         verify(groupFileUploadMapper, times(2)).updateById(s);
 
         GroupFileUpload s2 = session("up2", 0, 2, fileSize);
+        when(groupFileUploadMapper.selectById("up2")).thenReturn(s2);
         when(groupFileUploadMapper.selectByUploadIdForUpdate("up2")).thenReturn(s2);
         assertThatThrownBy(() -> service.uploadChunk("up2", 1, chunkOf(10)))
                 .isInstanceOf(AppException.class).hasMessage("分片顺序错误，请重新获取上传进度");
@@ -583,23 +589,26 @@ class GroupFileServiceImplTest {
         long fileSize = 4L * 1024 * 1024;
         GroupFileUpload foreign = session("f", 0, 2, fileSize);
         foreign.setUserId("U2");
-        when(groupFileUploadMapper.selectByUploadIdForUpdate("f")).thenReturn(foreign);
+        when(groupFileUploadMapper.selectById("f")).thenReturn(foreign);
         assertThatThrownBy(() -> service.uploadChunk("f", 0, chunkOf(2 * 1024 * 1024)))
                 .isInstanceOf(AppException.class).hasMessage("上传会话不存在或已过期");
 
         GroupFileUpload completed = session("c", 2, 2, fileSize);
         completed.setStatus(1);
+        when(groupFileUploadMapper.selectById("c")).thenReturn(completed);
         when(groupFileUploadMapper.selectByUploadIdForUpdate("c")).thenReturn(completed);
         assertThatThrownBy(() -> service.uploadChunk("c", 0, chunkOf(2 * 1024 * 1024)))
                 .isInstanceOf(AppException.class).hasMessage("上传会话不存在或已过期");
 
         GroupFileUpload expired = session("e", 0, 2, fileSize);
         expired.setExpireTime(System.currentTimeMillis() - 1);
+        when(groupFileUploadMapper.selectById("e")).thenReturn(expired);
         when(groupFileUploadMapper.selectByUploadIdForUpdate("e")).thenReturn(expired);
         assertThatThrownBy(() -> service.uploadChunk("e", 0, chunkOf(2 * 1024 * 1024)))
                 .isInstanceOf(AppException.class).hasMessage("上传会话不存在或已过期");
 
         GroupFileUpload active = session("m", 0, 2, fileSize);
+        when(groupFileUploadMapper.selectById("m")).thenReturn(active);
         when(groupFileUploadMapper.selectByUploadIdForUpdate("m")).thenReturn(active);
         when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(null);
         assertThatThrownBy(() -> service.uploadChunk("m", 0, chunkOf(2 * 1024 * 1024)))
@@ -616,6 +625,22 @@ class GroupFileServiceImplTest {
                 .isInstanceOf(AppException.class).hasMessage("文件保存失败");
         assertThat(active.getUploadedChunks()).isZero();
         verify(groupFileUploadMapper, never()).updateById(active);
+    }
+
+    // 上传分片必须先锁群行：群在读取会话后被解散时应立即拒绝，且不再锁上传会话
+    @Test
+    void chunk_locksGroupBeforeUploadSession() {
+        stubMember();
+        Group dissolved = new Group();
+        dissolved.setGroupId("G1");
+        dissolved.setStatus(GroupStatusEnum.DISSOLVE.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(dissolved);
+        GroupFileUpload s = session("race", 0, 2, 4L * 1024 * 1024);
+        when(groupFileUploadMapper.selectById("race")).thenReturn(s);
+
+        assertThatThrownBy(() -> service.uploadChunk("race", 0, chunkOf(2 * 1024 * 1024)))
+                .isInstanceOf(AppException.class).hasMessage("群聊不存在或你不在该群");
+        verify(groupFileUploadMapper, never()).selectByUploadIdForUpdate("race");
     }
 
     @Test
@@ -720,6 +745,30 @@ class GroupFileServiceImplTest {
         verify(groupFileUploadMapper).updateById(locked);
         verify(chatFileService).discard(any(ChatFileService.PreparedFile.class));
         assertThat(shardDir).doesNotExist();
+    }
+
+    // 群文件图片同样拦截小文件超大分辨率，并清理合并临时文件
+    @Test
+    void complete_rejectsOversizedImageDimensions() throws Exception {
+        stubMember();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(8193, 1, BufferedImage.TYPE_INT_RGB), "png", out);
+        byte[] image = out.toByteArray();
+        GroupFileUpload s = session("bomb", 1, 1, image.length);
+        s.setFileName("bomb.png");
+        s.setFileType(0);
+        when(groupFileUploadMapper.selectById("bomb")).thenReturn(s);
+        Path shardDir = tempDir.resolve("group_upload_temp/bomb");
+        Files.createDirectories(shardDir);
+        Files.write(shardDir.resolve("0.part"), image);
+
+        assertThatThrownBy(() -> service.completeUpload(completeReq("bomb")))
+                .isInstanceOf(AppException.class)
+                .hasMessage("图片尺寸不能超过8192x8192");
+        verify(chatFileService, never()).prepare(any(File.class), anyString(), any(FileTypeEnum.class), anyString());
+        try (var files = Files.list(tempDir.resolve("group_files"))) {
+            assertThat(files.filter(p -> p.getFileName().toString().startsWith(".upload_"))).isEmpty();
+        }
     }
 
     @Test

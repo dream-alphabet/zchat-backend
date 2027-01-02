@@ -740,7 +740,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             return null;
         }
         MultipartFile file = sendMsgReq.getFile();
-        if (file == null) {
+        if (file == null || file.isEmpty()) {
             throw new AppException("文件为空");
         }
         if (file.getOriginalFilename() == null) {
@@ -758,6 +758,9 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         FileTypeEnum fileType = FileTypeEnum.getByExt(filename);
         FileTools.validateFileSize(fileType, file.getSize());
+        if (fileType == FileTypeEnum.IMAGE) {
+            FileTools.validateImageDimensions(file);
+        }
         return chatFileService.prepare(file, fileType, MESSAGE_FOLDER);
     }
 

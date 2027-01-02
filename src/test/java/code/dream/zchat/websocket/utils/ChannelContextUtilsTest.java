@@ -1,10 +1,17 @@
 package code.dream.zchat.websocket.utils;
 
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
+import code.dream.zchat.entity.enums.CallStatusEnum;
+import code.dream.zchat.entity.enums.MessageTypeEnum;
+import code.dream.zchat.entity.enums.RTCSignalEnum;
+import code.dream.zchat.entity.po.ChatMessage;
 import code.dream.zchat.mapper.ChatMessageMapper;
 import code.dream.zchat.mapper.ChatSessionUserMapper;
 import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.utils.RedisUtils;
+import code.dream.zchat.websocket.entity.ServerMsgTypeEnum;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +24,8 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -238,14 +247,17 @@ class ChannelContextUtilsTest {
         utils.addChannel(channel, "U8").join();
         java.util.concurrent.atomic.AtomicReference<String> threadName =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        CountDownLatch lockRead = new CountDownLatch(1);
         when(redisUtils.getRtcLock("U8")).thenAnswer(inv -> {
             threadName.set(Thread.currentThread().getName());
+            lockRead.countDown();
             return null;
         });
 
         utils.removeChannel(channel);
 
-        verify(redisUtils, timeout(2000)).getRtcLock("U8");
+        assertThat(lockRead.await(2, TimeUnit.SECONDS)).isTrue();
+        verify(redisUtils).getRtcLock("U8");
         assertThat(threadName.get()).startsWith("ws-cleanup");
         channel.finishAndReleaseAll();
     }
@@ -355,5 +367,231 @@ class ChannelContextUtilsTest {
             oldChannel.finishAndReleaseAll();
             newChannel.finishAndReleaseAll();
         }
+    }
+
+    // 响铃阶段掉线：写入未接通终态，并把 callEnd 推给仍在响铃的对端
+    @Test
+    void offlineCleanupEndsRingingCallAndNotifiesPeer() throws Exception {
+        String lockU20 = "{\"sessionId\":\"s1\",\"contactId\":\"U21\",\"callMessageId\":76}";
+        String lockU21 = "{\"sessionId\":\"s1\",\"contactId\":\"U20\",\"callMessageId\":76}";
+        when(redisUtils.getRtcLock("U20")).thenReturn(lockU20);
+        when(redisUtils.getRtcLock("U21")).thenReturn(lockU21);
+        when(redisUtils.rtcUnlockIfEquals(anyString(), anyString())).thenReturn(true);
+        when(chatMessageMapper.selectById(76L)).thenReturn(callMessage(76L, "s1", "U20", "U21", null));
+        when(chatMessageMapper.updateMessageDataIfUnfinished(eq(76L), eq("s1"), anyString())).thenReturn(1);
+
+        EmbeddedChannel caller = new EmbeddedChannel();
+        EmbeddedChannel peer = new EmbeddedChannel();
+        try {
+            utils.addChannel(peer, "U21").join();
+            utils.addChannel(caller, "U20").join();
+            utils.removeChannel(caller);
+
+            ArgumentCaptor<String> dataCaptor = ArgumentCaptor.forClass(String.class);
+            verify(chatMessageMapper, timeout(2000))
+                    .updateMessageDataIfUnfinished(eq(76L), eq("s1"), dataCaptor.capture());
+            JSONObject data = JSONUtil.parseObj(dataCaptor.getValue());
+            assertThat(data.getInt("status")).isEqualTo(CallStatusEnum.REJECT.getStatus());
+            assertThat(data.get("duration")).isNull();
+
+            TextWebSocketFrame frame = awaitOutbound(peer);
+            assertThat(frame).isNotNull();
+            JSONObject server = JSONUtil.parseObj(frame.text());
+            frame.release();
+            assertThat(server.getStr("type")).isEqualTo(ServerMsgTypeEnum.CHAT.getType());
+            JSONObject msg = server.getJSONObject("msg");
+            assertThat(msg.getStr("sessionId")).isEqualTo("s1");
+            assertThat(msg.getInt("messageType")).isEqualTo(MessageTypeEnum.RTC_SIGNAL.getType());
+            assertThat(msg.getStr("sendUserId")).isEqualTo("U20");
+            assertThat(msg.getStr("contactId")).isEqualTo("U21");
+            JSONObject signal = JSONUtil.parseObj(msg.getStr("messageContent"));
+            assertThat(signal.getStr("type")).isEqualTo(RTCSignalEnum.CALL_END.getType());
+            assertThat(signal.getJSONObject("data").getLong("messageId")).isEqualTo(76L);
+            assertThat(JSONUtil.parseObj(msg.getStr("data")).getInt("status"))
+                    .isEqualTo(CallStatusEnum.REJECT.getStatus());
+        } finally {
+            caller.finishAndReleaseAll();
+            peer.finishAndReleaseAll();
+        }
+    }
+
+    // 接通后掉线：记录异常终态和时长，并通知对端
+    @Test
+    void offlineCleanupFinishesConnectedCallAndNotifiesPeer() throws Exception {
+        String lockU20 = "{\"sessionId\":\"s1\",\"contactId\":\"U21\",\"callMessageId\":76}";
+        String lockU21 = "{\"sessionId\":\"s1\",\"contactId\":\"U20\",\"callMessageId\":76}";
+        when(redisUtils.getRtcLock("U20")).thenReturn(lockU20);
+        when(redisUtils.getRtcLock("U21")).thenReturn(lockU21);
+        when(redisUtils.removeRtcStartTimeIfLockMatches("U20", lockU20, "s1", 76L))
+                .thenReturn("{\"messageId\":76,\"startTime\":" + (System.currentTimeMillis() - 5000) + "}");
+        when(redisUtils.rtcUnlockIfEquals(anyString(), anyString())).thenReturn(true);
+        when(chatMessageMapper.selectById(76L)).thenReturn(callMessage(76L, "s1", "U20", "U21", null));
+        when(chatMessageMapper.updateMessageDataIfUnfinished(eq(76L), eq("s1"), anyString())).thenReturn(1);
+
+        EmbeddedChannel caller = new EmbeddedChannel();
+        EmbeddedChannel peer = new EmbeddedChannel();
+        try {
+            utils.addChannel(peer, "U21").join();
+            utils.addChannel(caller, "U20").join();
+            utils.removeChannel(caller);
+
+            ArgumentCaptor<String> dataCaptor = ArgumentCaptor.forClass(String.class);
+            verify(chatMessageMapper, timeout(2000))
+                    .updateMessageDataIfUnfinished(eq(76L), eq("s1"), dataCaptor.capture());
+            JSONObject data = JSONUtil.parseObj(dataCaptor.getValue());
+            assertThat(data.getInt("status")).isEqualTo(CallStatusEnum.ABNORMAL.getStatus());
+            assertThat(data.getLong("duration")).isGreaterThanOrEqualTo(5000L);
+
+            TextWebSocketFrame frame = awaitOutbound(peer);
+            assertThat(frame).isNotNull();
+            JSONObject msg = JSONUtil.parseObj(frame.text()).getJSONObject("msg");
+            frame.release();
+            JSONObject signal = JSONUtil.parseObj(msg.getStr("messageContent"));
+            assertThat(signal.getStr("type")).isEqualTo(RTCSignalEnum.CALL_END.getType());
+            assertThat(signal.getJSONObject("data").getBool("abnormal")).isTrue();
+            assertThat(JSONUtil.parseObj(msg.getStr("data")).getInt("status"))
+                    .isEqualTo(CallStatusEnum.ABNORMAL.getStatus());
+        } finally {
+            caller.finishAndReleaseAll();
+            peer.finishAndReleaseAll();
+        }
+    }
+
+    // 对端已写入终态时，离线清理不能覆盖，推送仍带已提交的数据
+    @Test
+    void offlineCleanupDoesNotOverwriteFinishedCall() throws Exception {
+        String lockU20 = "{\"sessionId\":\"s1\",\"contactId\":\"U21\",\"callMessageId\":76}";
+        String lockU21 = "{\"sessionId\":\"s1\",\"contactId\":\"U20\",\"callMessageId\":76}";
+        when(redisUtils.getRtcLock("U20")).thenReturn(lockU20);
+        when(redisUtils.getRtcLock("U21")).thenReturn(lockU21);
+        when(redisUtils.removeRtcStartTimeIfLockMatches("U20", lockU20, "s1", 76L))
+                .thenReturn("{\"messageId\":76,\"startTime\":1000}");
+        when(redisUtils.rtcUnlockIfEquals(anyString(), anyString())).thenReturn(true);
+        when(chatMessageMapper.selectById(76L)).thenReturn(
+                callMessage(76L, "s1", "U20", "U21", "{\"status\":1,\"duration\":9000}"));
+
+        EmbeddedChannel caller = new EmbeddedChannel();
+        EmbeddedChannel peer = new EmbeddedChannel();
+        try {
+            utils.addChannel(peer, "U21").join();
+            utils.addChannel(caller, "U20").join();
+            utils.removeChannel(caller);
+
+            TextWebSocketFrame frame = awaitOutbound(peer);
+            assertThat(frame).isNotNull();
+            JSONObject msg = JSONUtil.parseObj(frame.text()).getJSONObject("msg");
+            frame.release();
+            JSONObject pushed = JSONUtil.parseObj(msg.getStr("data"));
+            assertThat(pushed.getInt("status")).isEqualTo(CallStatusEnum.NORMAL.getStatus());
+            assertThat(pushed.getInt("duration")).isEqualTo(9000);
+            verify(chatMessageMapper, never()).updateMessageDataIfUnfinished(anyLong(), anyString(), anyString());
+            verify(chatMessageMapper, never()).updateMessageDataInSession(anyLong(), anyString(), anyString());
+        } finally {
+            caller.finishAndReleaseAll();
+            peer.finishAndReleaseAll();
+        }
+    }
+
+    // 条件更新未命中（对端刚写入终态）时，离线清理应重读最新状态并推送
+    @Test
+    void offlineCleanupPushesConcurrentFinishedCall() throws Exception {
+        String lockU20 = "{\"sessionId\":\"s1\",\"contactId\":\"U21\",\"callMessageId\":76}";
+        String lockU21 = "{\"sessionId\":\"s1\",\"contactId\":\"U20\",\"callMessageId\":76}";
+        when(redisUtils.getRtcLock("U20")).thenReturn(lockU20);
+        when(redisUtils.getRtcLock("U21")).thenReturn(lockU21);
+        when(redisUtils.rtcUnlockIfEquals(anyString(), anyString())).thenReturn(true);
+        when(chatMessageMapper.selectById(76L)).thenReturn(
+                callMessage(76L, "s1", "U20", "U21", null),
+                callMessage(76L, "s1", "U20", "U21", "{\"status\":1,\"duration\":9000}"));
+        when(chatMessageMapper.updateMessageDataIfUnfinished(eq(76L), eq("s1"), anyString())).thenReturn(0);
+
+        EmbeddedChannel caller = new EmbeddedChannel();
+        EmbeddedChannel peer = new EmbeddedChannel();
+        try {
+            utils.addChannel(peer, "U21").join();
+            utils.addChannel(caller, "U20").join();
+            utils.removeChannel(caller);
+
+            TextWebSocketFrame frame = awaitOutbound(peer);
+            assertThat(frame).isNotNull();
+            JSONObject msg = JSONUtil.parseObj(frame.text()).getJSONObject("msg");
+            frame.release();
+            JSONObject pushed = JSONUtil.parseObj(msg.getStr("data"));
+            assertThat(pushed.getInt("status")).isEqualTo(CallStatusEnum.NORMAL.getStatus());
+            assertThat(pushed.getInt("duration")).isEqualTo(9000);
+            verify(chatMessageMapper).updateMessageDataIfUnfinished(eq(76L), eq("s1"), anyString());
+            verify(chatMessageMapper, never()).updateMessageDataInSession(anyLong(), anyString(), anyString());
+        } finally {
+            caller.finishAndReleaseAll();
+            peer.finishAndReleaseAll();
+        }
+    }
+
+    // 断线清理抢先执行时，通话消息可能尚未提交；重试读到后仍要写入终态并通知对端
+    @Test
+    void offlineCleanupRetriesUntilCallMessageVisible() throws Exception {
+        String lockU20 = "{\"sessionId\":\"s1\",\"contactId\":\"U21\",\"callMessageId\":76}";
+        String lockU21 = "{\"sessionId\":\"s1\",\"contactId\":\"U20\",\"callMessageId\":76}";
+        when(redisUtils.getRtcLock("U20")).thenReturn(lockU20);
+        when(redisUtils.getRtcLock("U21")).thenReturn(lockU21);
+        when(redisUtils.rtcUnlockIfEquals(anyString(), anyString())).thenReturn(true);
+        when(chatMessageMapper.selectById(76L)).thenReturn(
+                null, callMessage(76L, "s1", "U20", "U21", null));
+        when(chatMessageMapper.updateMessageDataIfUnfinished(eq(76L), eq("s1"), anyString())).thenReturn(1);
+
+        EmbeddedChannel caller = new EmbeddedChannel();
+        EmbeddedChannel peer = new EmbeddedChannel();
+        try {
+            utils.addChannel(peer, "U21").join();
+            utils.addChannel(caller, "U20").join();
+            utils.removeChannel(caller);
+
+            ArgumentCaptor<String> dataCaptor = ArgumentCaptor.forClass(String.class);
+            verify(chatMessageMapper, timeout(2000))
+                    .updateMessageDataIfUnfinished(eq(76L), eq("s1"), dataCaptor.capture());
+            JSONObject data = JSONUtil.parseObj(dataCaptor.getValue());
+            assertThat(data.getInt("status")).isEqualTo(CallStatusEnum.REJECT.getStatus());
+            verify(chatMessageMapper, timeout(2000).times(2)).selectById(76L);
+
+            TextWebSocketFrame frame = awaitOutbound(peer);
+            assertThat(frame).isNotNull();
+            JSONObject msg = JSONUtil.parseObj(frame.text()).getJSONObject("msg");
+            frame.release();
+            JSONObject signal = JSONUtil.parseObj(msg.getStr("messageContent"));
+            assertThat(signal.getStr("type")).isEqualTo(RTCSignalEnum.CALL_END.getType());
+            assertThat(JSONUtil.parseObj(msg.getStr("data")).getInt("status"))
+                    .isEqualTo(CallStatusEnum.REJECT.getStatus());
+        } finally {
+            caller.finishAndReleaseAll();
+            peer.finishAndReleaseAll();
+        }
+    }
+
+    private ChatMessage callMessage(Long id, String sessionId, String sender, String contact, String data) {
+        ChatMessage message = new ChatMessage();
+        message.setMessageId(id);
+        message.setSessionId(sessionId);
+        message.setMessageType(MessageTypeEnum.VIDEO_CALL.getType());
+        message.setMessageContent("视频通话");
+        message.setSendUserId(sender);
+        message.setContactId(contact);
+        message.setContactType(0);
+        message.setSendTime(1L);
+        message.setStatus(1);
+        message.setData(data);
+        return message;
+    }
+
+    private TextWebSocketFrame awaitOutbound(EmbeddedChannel channel) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 2000;
+        while (System.currentTimeMillis() < deadline) {
+            channel.runPendingTasks();
+            Object out = channel.readOutbound();
+            if (out instanceof TextWebSocketFrame frame) {
+                return frame;
+            }
+            Thread.sleep(10);
+        }
+        return null;
     }
 }

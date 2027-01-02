@@ -2,10 +2,18 @@ package code.dream.zchat.controller;
 
 import code.dream.zchat.interceptor.RateLimit;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.core.type.filter.AnnotationTypeFilter;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -62,6 +70,30 @@ class RateLimitContractTest {
             assertThat(actual.principal()).as(label + " principal").isEqualTo(expectation.principal());
             assertThat(actual.message()).as(label + " message").isEqualTo(expectation.message());
         }
+    }
+
+    @Test
+    void everyControllerEndpointHasRateLimitOrExplicitAllowlist() throws Exception {
+        ClassPathScanningCandidateComponentProvider scanner = new ClassPathScanningCandidateComponentProvider(false);
+        scanner.addIncludeFilter(new AnnotationTypeFilter(RestController.class));
+        Set<String> allowlist = Set.of("ChatController#send", "ChatController#share");
+        Set<String> missing = new TreeSet<>();
+        for (BeanDefinition definition : scanner.findCandidateComponents("code.dream.zchat.controller")) {
+            Class<?> controller = Class.forName(definition.getBeanClassName());
+            for (Method method : controller.getDeclaredMethods()) {
+                if (AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class) == null) {
+                    continue;
+                }
+                if (method.getAnnotation(RateLimit.class) != null) {
+                    continue;
+                }
+                String key = controller.getSimpleName() + "#" + method.getName();
+                if (!allowlist.contains(key)) {
+                    missing.add(key);
+                }
+            }
+        }
+        assertThat(missing).as("未限流端点（使用私有限流时请显式加入白名单）").isEmpty();
     }
 
     private Method findMethod(Class<?> controller, String name) {

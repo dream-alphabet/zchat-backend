@@ -88,6 +88,7 @@ public class UserController {
 
     @GetMapping("/logout")
     @Operation(summary = "退出登录")
+    @RateLimit(action = "user:logout", limit = 60)
     public Result<String> logout(HttpServletRequest request) {
         String userId = UserContextUtils.getUser().getUserId();
         // 只撤销本次请求携带的 token；旧设备迟到的退出请求不能删除或踢掉新登录
@@ -103,6 +104,7 @@ public class UserController {
 
     @GetMapping("/userInfo")
     @Operation(summary = "获取当前用户信息")
+    @RateLimit(action = "user:info", limit = 60)
     public Result<User> getUserInfo() {
         String userId = UserContextUtils.getUser().getUserId();
         // 从数据库读取最新资料，避免 Redis 会话快照在 updateInfo 后仍返回旧值
@@ -111,6 +113,7 @@ public class UserController {
 
     @GetMapping("/turnCredentials")
     @Operation(summary = "获取 TURN 短期凭证")
+    @RateLimit(action = "user:turn", limit = 60)
     public Result<java.util.Map<String, Object>> getTurnCredentials() {
         String secret = appConfigProperties.getTurnSecret();
         if (StringTools.isEmpty(secret)) {
@@ -131,6 +134,7 @@ public class UserController {
 
     @PostMapping("/updateInfo")
     @Operation(summary = "更新用户信息(性别/个性签名/添加类型)")
+    @RateLimit(action = "user:update", limit = 30)
     public Result<User> updateInfo(@RequestBody UpdateUserInfoReq updateUserInfoReq) {
         User user = userService.updateInfo(updateUserInfoReq);
         return Result.success(user);

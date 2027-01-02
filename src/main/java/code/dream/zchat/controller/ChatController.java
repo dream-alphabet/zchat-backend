@@ -77,6 +77,7 @@ public class ChatController {
 
     @PostMapping("/message/recall/{messageId}")
     @Operation(summary = "撤回消息")
+    @RateLimit(action = "chat:recall", limit = 30)
     public Result<String> recall(@Schema(description = "消息id") @PathVariable("messageId") Long messageId) {
         chatMessageService.recall(messageId);
         return Result.success("success");

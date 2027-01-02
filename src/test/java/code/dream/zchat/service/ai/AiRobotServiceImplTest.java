@@ -301,9 +301,9 @@ class AiRobotServiceImplTest {
         assertThat(userCaptor.getValue().getMedia()).isEmpty();
     }
 
-    // 线程池队列满时不在请求线程同步写库
+    // 线程池队列满时异步回复机器人繁忙
     @Test
-    void rejectedTaskDoesNotSendReplySynchronously() {
+    void rejectedTaskSendsBusyReply() {
         AiRobotServiceImpl rejectedService = new AiRobotServiceImpl(chatClient, chatSessionService, redisUtils,
                 channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties,
                 command -> {
@@ -313,12 +313,14 @@ class AiRobotServiceImplTest {
         rejectedService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
                 null, "你好", null, null);
 
-        verifyNoInteractions(chatSessionService);
+        ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
+        verify(chatSessionService, timeout(5000)).sendMessage(captor.capture(), eq(ROBOT_USER_ID));
+        assertThat(captor.getValue().getMessageContent()).isEqualTo(ROBOT_AI_BUSY_REPLY);
     }
 
-    // Spring ThreadPoolTaskExecutor 队列满时同样不写库
+    // Spring ThreadPoolTaskExecutor 队列满时同样回复机器人繁忙
     @Test
-    void taskRejectedExceptionDoesNotSendReplySynchronously() {
+    void taskRejectedExceptionSendsBusyReply() {
         AiRobotServiceImpl rejectedService = new AiRobotServiceImpl(chatClient, chatSessionService, redisUtils,
                 channelContextUtils, chatFileMapper, appConfigProperties, aiRobotProperties,
                 command -> {
@@ -328,6 +330,8 @@ class AiRobotServiceImplTest {
         rejectedService.triggerReply("session1", "user1", MessageTypeEnum.TEXT.getType(),
                 null, "你好", null, null);
 
-        verifyNoInteractions(chatSessionService);
+        ArgumentCaptor<SendMsgReq> captor = ArgumentCaptor.forClass(SendMsgReq.class);
+        verify(chatSessionService, timeout(5000)).sendMessage(captor.capture(), eq(ROBOT_USER_ID));
+        assertThat(captor.getValue().getMessageContent()).isEqualTo(ROBOT_AI_BUSY_REPLY);
     }
 }

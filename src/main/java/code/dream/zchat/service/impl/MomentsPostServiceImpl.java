@@ -117,6 +117,9 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
                     videoCount++;
                 }
                 FileTools.validateFileSize(fileType, file.getSize());
+                if (fileType == FileTypeEnum.IMAGE) {
+                    FileTools.validateImageDimensions(file);
+                }
                 validatedFiles.add(new ValidatedFile(file, fileType));
                 uploadBytes += file.getSize();
             }

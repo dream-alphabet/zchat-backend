@@ -66,6 +66,11 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
             + "and message_type in (2, 3)")
     void updateMessageDataInSession(@Param("messageId") Long messageId, @Param("sessionId") String sessionId, @Param("data") String data);
 
+    @Update("update chat_message set data = #{data} where message_id = #{messageId} and session_id = #{sessionId} "
+            + "and message_type in (2, 3) and (data is null or json_extract(data, '$.status') is null)")
+    int updateMessageDataIfUnfinished(@Param("messageId") Long messageId, @Param("sessionId") String sessionId,
+                                      @Param("data") String data);
+
     /**
      * 当前用户是否能直接访问指定文件（文件消息在其参与的会话里），也用于校验聊天记录快照中的文件来源
      */

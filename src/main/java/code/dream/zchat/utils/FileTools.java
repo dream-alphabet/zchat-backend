@@ -33,6 +33,7 @@ public class FileTools {
     // 头像/群封面/朋友圈背景大小与尺寸上限
     private static final long AVATAR_MAX_SIZE = 5 * 1024 * 1024L;
     private static final int AVATAR_MAX_DIMENSION = 4096;
+    private static final int IMAGE_MAX_DIMENSION = 8192;
     private static final Pattern FFMPEG_DURATION_PATTERN = Pattern.compile(
             "Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)");
 
@@ -194,6 +195,70 @@ public class FileTools {
         readAvatarImage(avatar);
     }
 
+    /**
+     * 仅读取图片头校验宽高，不解码像素，防止小文件超大分辨率图片
+     */
+    public static void validateImageDimensions(MultipartFile image) {
+        validateImageDimensions(image, IMAGE_MAX_DIMENSION);
+    }
+
+    private static void validateImageDimensions(MultipartFile image, int maxDimension) {
+        if (image == null || image.isEmpty()) {
+            throw new AppException("图片不能为空");
+        }
+        try (javax.imageio.stream.ImageInputStream input = ImageIO.createImageInputStream(image.getInputStream())) {
+            validateImageDimensions(input, maxDimension);
+        } catch (AppException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new AppException("无法读取图片文件");
+        }
+    }
+
+    /**
+     * 群文件合并后按文件校验图片宽高
+     */
+    public static void validateImageDimensions(File image) {
+        if (image == null || !image.isFile()) {
+            throw new AppException("无法读取图片文件");
+        }
+        try (javax.imageio.stream.ImageInputStream input = ImageIO.createImageInputStream(image)) {
+            validateImageDimensions(input, IMAGE_MAX_DIMENSION);
+        } catch (AppException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new AppException("无法读取图片文件");
+        }
+    }
+
+    private static void validateImageDimensions(javax.imageio.stream.ImageInputStream input, int maxDimension)
+            throws IOException {
+        if (input == null) {
+            throw new AppException("无法读取图片文件");
+        }
+        java.util.Iterator<javax.imageio.ImageReader> readers = ImageIO.getImageReaders(input);
+        // ImageIO 不支持 WebP，跳过尺寸校验以保留原有上传能力
+        if (!readers.hasNext()) {
+            return;
+        }
+        javax.imageio.ImageReader reader = readers.next();
+        int width;
+        int height;
+        try {
+            reader.setInput(input, true, true);
+            width = reader.getWidth(0);
+            height = reader.getHeight(0);
+        } catch (RuntimeException e) {
+            // 零帧 GIF 等畸形图片会让 reader 读取宽高时抛未检查异常
+            throw new AppException("无法读取图片文件");
+        } finally {
+            reader.dispose();
+        }
+        if (width <= 0 || height <= 0 || width > maxDimension || height > maxDimension) {
+            throw new AppException("图片尺寸不能超过" + maxDimension + "x" + maxDimension);
+        }
+    }
+
     // 读取并校验头像/封面图片，供校验和保存复用同一套限制
     private static BufferedImage readAvatarImage(MultipartFile avatar) {
         if (avatar == null || avatar.isEmpty()) {
@@ -202,6 +267,7 @@ public class FileTools {
         if (avatar.getSize() > AVATAR_MAX_SIZE) {
             throw new AppException("图片不能大于5MB");
         }
+        validateImageDimensions(avatar, AVATAR_MAX_DIMENSION);
         try (javax.imageio.stream.ImageInputStream input = ImageIO.createImageInputStream(avatar.getInputStream())) {
             if (input == null) {
                 throw new AppException("无法读取图片文件");
@@ -213,12 +279,6 @@ public class FileTools {
             javax.imageio.ImageReader reader = readers.next();
             try {
                 reader.setInput(input, true, true);
-                int width = reader.getWidth(0);
-                int height = reader.getHeight(0);
-                // 先看尺寸再解码，防止小文件超大分辨率的图片炸弹
-                if (width <= 0 || height <= 0 || width > AVATAR_MAX_DIMENSION || height > AVATAR_MAX_DIMENSION) {
-                    throw new AppException("图片尺寸不能超过" + AVATAR_MAX_DIMENSION + "x" + AVATAR_MAX_DIMENSION);
-                }
                 BufferedImage image = reader.read(0);
                 if (image == null) {
                     throw new AppException("无法读取图片文件");

@@ -104,6 +104,7 @@ public class MomentsController {
 
     @PostMapping("/comment/{commentId}/delete")
     @Operation(summary = "删除评论（仅动态发布者可操作），返回实际删除条数")
+    @RateLimit(action = "moments:comment:delete", limit = 30)
     public Result<Integer> deleteComment(
             @Parameter(description = "评论ID") @PathVariable("commentId") Integer commentId) {
         String userId = UserContextUtils.getUser().getUserId();

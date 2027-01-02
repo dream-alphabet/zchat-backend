@@ -4,7 +4,11 @@ import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import code.dream.zchat.entity.enums.CallStatusEnum;
 import code.dream.zchat.entity.enums.GroupStatusEnum;
+import code.dream.zchat.entity.enums.MessageStatusEnum;
+import code.dream.zchat.entity.enums.MessageTypeEnum;
+import code.dream.zchat.entity.enums.RTCSignalEnum;
 import code.dream.zchat.entity.enums.UserContactTypeEnum;
+import code.dream.zchat.entity.po.ChatMessage;
 import code.dream.zchat.entity.po.Group;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.res.chat.ChatMessageRes;
@@ -99,6 +103,7 @@ public class ChannelContextUtils {
                 t.setDaemon(true);
                 return t;
             });
+    private static final int OFFLINE_CALL_LOOKUP_MAX_RETRIES = 3;
     private static final java.util.concurrent.ExecutorService CLEANUP_EXECUTOR =
             new java.util.concurrent.ThreadPoolExecutor(
                     2, 4, 60L, java.util.concurrent.TimeUnit.SECONDS,
@@ -497,14 +502,104 @@ public class ChannelContextUtils {
             }
         }
         boolean selfUnlocked = redisUtils.rtcUnlockIfEquals(userId, rtcLockSnapshot);
-        if (selfUnlocked && !StringTools.isEmpty(rtcStartTime)) {
-            // 统计结束时间和通话状态
-            JSONObject rtcStartTimeData = JSONUtil.parseObj(rtcStartTime);
-            long startTime = rtcStartTimeData.getLong("startTime");
-            rtcStartTimeData.set("duration", System.currentTimeMillis() - startTime);
-            // 连接异常断开，记为异常挂断
-            rtcStartTimeData.set("status", CallStatusEnum.ABNORMAL.getStatus());
-            chatMessageMapper.updateMessageDataInSession(rtcStartTimeData.getLong("messageId"), sessionId, rtcStartTimeData.toString());
+        if (selfUnlocked) {
+            Long messageId = callMessageId;
+            if (messageId == null && !StringTools.isEmpty(rtcStartTime)) {
+                messageId = JSONUtil.parseObj(rtcStartTime).getLong("messageId");
+            }
+            if (messageId != null && !StringTools.isEmpty(sessionId)
+                    && !StringTools.isEmpty(contactId) && !contactId.equals(userId)) {
+                finishOfflineCall(userId, contactId, sessionId, messageId, rtcStartTime);
+            }
+        }
+    }
+
+    // 离线清理结束通话并通知对端；调用线程没有事务，用条件更新避免覆盖对端已写入的终态
+    private void finishOfflineCall(String userId, String contactId, String sessionId,
+                                   Long callMessageId, String rtcStartTime) {
+        finishOfflineCall(userId, contactId, sessionId, callMessageId, rtcStartTime, 0);
+    }
+
+    private void finishOfflineCall(String userId, String contactId, String sessionId,
+                                   Long callMessageId, String rtcStartTime, int lookupRetry) {
+        ChatMessage callMessage = chatMessageMapper.selectById(callMessageId);
+        if (callMessage == null) {
+            // 通话消息在事务提交后才可见；断线清理可能抢在提交前读到 null
+            // shortcut: 最多追查 3 次（约 600ms），事务提交更慢时会漏收尾；需要容忍长事务时改为持久化补偿
+            if (lookupRetry < OFFLINE_CALL_LOOKUP_MAX_RETRIES) {
+                scheduleCleanupRetry(() -> finishOfflineCall(
+                        userId, contactId, sessionId, callMessageId, rtcStartTime, lookupRetry + 1));
+            }
+            return;
+        }
+        if (!sessionId.equals(callMessage.getSessionId())) {
+            return;
+        }
+        boolean callType = MessageTypeEnum.VIDEO_CALL.getType().equals(callMessage.getMessageType())
+                || MessageTypeEnum.VOICE_CALL.getType().equals(callMessage.getMessageType());
+        boolean pairMatched = (userId.equals(callMessage.getSendUserId())
+                && contactId.equals(callMessage.getContactId()))
+                || (contactId.equals(callMessage.getSendUserId())
+                && userId.equals(callMessage.getContactId()));
+        if (!callType || !pairMatched) {
+            return;
+        }
+        String finalData = callMessage.getData();
+        if (!hasCallResult(finalData)) {
+            JSONObject callData = new JSONObject();
+            if (!StringTools.isEmpty(rtcStartTime)) {
+                JSONObject start = JSONUtil.parseObj(rtcStartTime);
+                long startTime = start.getLong("startTime");
+                callData.set("startTime", startTime);
+                callData.set("duration", System.currentTimeMillis() - startTime);
+                callData.set("status", CallStatusEnum.ABNORMAL.getStatus());
+            } else {
+                callData.set("status", CallStatusEnum.REJECT.getStatus());
+            }
+            if (chatMessageMapper.updateMessageDataIfUnfinished(callMessageId, sessionId, callData.toString()) > 0) {
+                finalData = callData.toString();
+            } else {
+                ChatMessage latest = chatMessageMapper.selectById(callMessageId);
+                if (latest == null || !sessionId.equals(latest.getSessionId())
+                        || StringTools.isEmpty(latest.getData())) {
+                    return;
+                }
+                finalData = latest.getData();
+            }
+        }
+        if (StringTools.isEmpty(finalData)) {
+            return;
+        }
+        JSONObject callData = JSONUtil.parseObj(finalData);
+        JSONObject signalData = new JSONObject();
+        signalData.set("messageId", callMessageId);
+        if (CallStatusEnum.ABNORMAL.getStatus().equals(callData.getInt("status"))) {
+            signalData.set("abnormal", true);
+        }
+        JSONObject signal = new JSONObject();
+        signal.set("type", RTCSignalEnum.CALL_END.getType());
+        signal.set("data", signalData);
+        ChatMessageRes res = new ChatMessageRes();
+        res.setSessionId(sessionId);
+        res.setMessageType(MessageTypeEnum.RTC_SIGNAL.getType());
+        res.setMessageContent(signal.toString());
+        res.setData(finalData);
+        res.setSendUserId(userId);
+        res.setContactId(contactId);
+        res.setContactType(UserContactTypeEnum.USER.getType());
+        res.setSendTime(System.currentTimeMillis());
+        res.setStatus(MessageStatusEnum.SENT.getStatus());
+        sendChatMessageToUser(res, contactId);
+    }
+
+    private boolean hasCallResult(String data) {
+        if (StringTools.isEmpty(data)) {
+            return false;
+        }
+        try {
+            return JSONUtil.parseObj(data).getInt("status") != null;
+        } catch (Exception e) {
+            return false;
         }
     }
 

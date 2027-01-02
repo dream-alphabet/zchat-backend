@@ -67,6 +67,7 @@ public class ContactController {
 
     @PostMapping("/apply/handle")
     @Operation(summary = "处理联系人申请")
+    @RateLimit(action = "contact:handle", limit = 30)
     public Result<String> handleApply(@Valid @RequestBody HandleApplyReq handleApplyReq) {
         userContactService.handleApply(handleApplyReq);
         return Result.success("处理成功");
@@ -92,6 +93,7 @@ public class ContactController {
 
     @PostMapping("/delete")
     @Operation(summary = "删除联系人")
+    @RateLimit(action = "contact:delete", limit = 30)
     public Result<String> delContact(
             @NotNull @Schema(description = "联系人id") @RequestParam String contactId,
             @NotNull @Schema(description = "联系人类型") @RequestParam Integer contactType
@@ -102,6 +104,7 @@ public class ContactController {
 
     @PostMapping("/updateSetting")
     @Operation(summary = "更新联系人设置")
+    @RateLimit(action = "contact:update", limit = 30)
     public Result<String> updateContactSetting(@Valid @RequestBody UpdateContactSettingReq updateContactSettingReq) {
         userContactService.updateSetting(updateContactSettingReq);
         return Result.success("success");
@@ -109,6 +112,7 @@ public class ContactController {
 
     @PostMapping("/block")
     @Operation(summary = "拉黑好友")
+    @RateLimit(action = "contact:block", limit = 30)
     public Result<String> blockContact(@Valid @RequestBody ContactIdReq req) {
         userContactService.blockContact(req.getContactId());
         return Result.success("success");
@@ -116,6 +120,7 @@ public class ContactController {
 
     @PostMapping("/unblock")
     @Operation(summary = "解除拉黑")
+    @RateLimit(action = "contact:unblock", limit = 30)
     public Result<String> unblockContact(@Valid @RequestBody ContactIdReq req) {
         userContactService.unblockContact(req.getContactId());
         return Result.success("success");

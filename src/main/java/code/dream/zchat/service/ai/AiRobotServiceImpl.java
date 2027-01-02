@@ -56,7 +56,12 @@ public class AiRobotServiceImpl implements IAiRobotService {
                     messageContent, fileName, fileId));
         } catch (java.util.concurrent.RejectedExecutionException e) {
             log.warn("机器人ai任务队列已满, contactId: {}", contactId);
-            // 队列已满时不在发送请求线程同步写库发提示，避免拖慢普通消息发送
+            // 队列已满时异步回复繁忙，避免阻塞普通消息发送线程
+            java.util.concurrent.CompletableFuture.runAsync(() -> sendReply(contactId, ROBOT_AI_BUSY_REPLY))
+                    .exceptionally(ex -> {
+                        log.warn("机器人繁忙提示发送失败, contactId: {}", contactId, ex);
+                        return null;
+                    });
         }
     }
 

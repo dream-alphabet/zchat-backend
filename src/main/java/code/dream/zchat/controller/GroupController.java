@@ -59,6 +59,7 @@ public class GroupController {
 
     @PostMapping("/dissolve/{groupId}")
     @Operation(summary = "解散群聊")
+    @RateLimit(action = "group:dissolve", limit = 10)
     public Result<String> dissolve(@Schema(description = "群聊id") @PathVariable String groupId) {
         groupService.dissolve(groupId);
         return Result.success("success");

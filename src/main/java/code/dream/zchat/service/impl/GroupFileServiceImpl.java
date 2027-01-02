@@ -294,15 +294,16 @@ public class GroupFileServiceImpl implements IGroupFileService {
     @Transactional
     public GroupFileChunkRes uploadChunk(String uploadId, Integer chunkIndex, MultipartFile chunk) {
         String userId = currentUserId();
-        GroupFileUpload session = groupFileUploadMapper.selectByUploadIdForUpdate(uploadId);
+        GroupFileUpload session = groupFileUploadMapper.selectById(uploadId);
+        if (session == null || !userId.equals(session.getUserId())) {
+            throw new AppException("上传会话不存在或已过期");
+        }
+        // 与解散群串行：先锁群行，再在群行锁内重新锁定上传会话
+        lockLiveMember(session.getGroupId(), userId, "群聊不存在或你不在该群");
+        session = groupFileUploadMapper.selectByUploadIdForUpdate(uploadId);
         long now = System.currentTimeMillis();
         if (!isActiveSession(session, userId, now)) {
             throw new AppException("上传会话不存在或已过期");
-        }
-        Group group = groupMapper.selectById(session.getGroupId());
-        UserContact contact = userContactMapper.findByUserIdAndContactId(userId, session.getGroupId());
-        if (!isLiveGroup(group) || !isMember(contact)) {
-            throw new AppException("群聊不存在或你不在该群");
         }
         if (chunkIndex == null || chunkIndex < 0 || chunkIndex >= session.getTotalChunks()) {
             throw new AppException("分片索引不正确");
@@ -380,8 +381,12 @@ public class GroupFileServiceImpl implements IGroupFileService {
         mergeChunks(session, merged);
         ChatFileService.PreparedFile prepared;
         try {
+            FileTypeEnum fileType = FileTypeEnum.fromType(session.getFileType());
+            if (fileType == FileTypeEnum.IMAGE) {
+                FileTools.validateImageDimensions(merged);
+            }
             prepared = chatFileService.prepare(merged, session.getFileName(),
-                    FileTypeEnum.fromType(session.getFileType()), Constants.GROUP_FILE_FOLDER);
+                    fileType, Constants.GROUP_FILE_FOLDER);
         } catch (RuntimeException e) {
             merged.delete();
             throw e;

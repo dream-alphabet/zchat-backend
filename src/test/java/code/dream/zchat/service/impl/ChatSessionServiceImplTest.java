@@ -227,6 +227,40 @@ class ChatSessionServiceImplTest {
         verify(chatFileService, never()).prepare(any(), any(), anyString());
     }
 
+    @Test
+    void emptyFileMessageRejectedBeforePrepare() {
+        mockFriendAndSession("U1", "U2");
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.FILE.getType());
+        req.setMessageContent("[文件]");
+        req.setFile(new MockMultipartFile("file", "a.txt", "text/plain", new byte[0]));
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("文件为空");
+        verify(chatFileService, never()).prepare(any(), any(), anyString());
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void emptyVoiceMessageRejectedBeforePrepare() {
+        mockFriendAndSession("U1", "U2");
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.VOICE.getType());
+        req.setMessageContent("[语音]");
+        req.setFile(new MockMultipartFile("file", "a.m4a", "audio/mp4", new byte[0]));
+
+        assertThatThrownBy(() -> service.sendMessage(req, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("文件为空");
+        verify(chatFileService, never()).prepare(any(), any(), anyString());
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
     // 拨号成功时用 tryRtcLockReturningValue 拿到的锁值做后续回滚/挂断，不再重新 getRtcLock
     @Test
     void callMessageLocksReturnWrittenValue() {

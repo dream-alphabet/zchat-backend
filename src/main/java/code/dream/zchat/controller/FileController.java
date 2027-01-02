@@ -8,6 +8,7 @@ import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.exception.UnauthorizedException;
 import code.dream.zchat.interceptor.AllowPass;
+import code.dream.zchat.interceptor.RateLimit;
 import code.dream.zchat.mapper.ChatFavoriteMapper;
 import code.dream.zchat.mapper.ChatMessageMapper;
 import code.dream.zchat.mapper.GroupFileMapper;
@@ -97,6 +98,7 @@ public class FileController {
 
     @AllowPass
     @GetMapping("/file/{folder}/{name}")
+    @RateLimit(action = "file:download", limit = 600, principal = RateLimit.Principal.CLIENT_IP)
     public ResponseEntity<Resource> getFile(@PathVariable("folder") String folder,
                                             @PathVariable("name") String name,
                                             @RequestParam(value = "token", required = false) String token,

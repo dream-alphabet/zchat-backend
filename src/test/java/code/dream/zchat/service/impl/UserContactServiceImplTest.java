@@ -1,6 +1,8 @@
 package code.dream.zchat.service.impl;
 
 import code.dream.zchat.entity.enums.UserContactApplyStatusEnum;
+import code.dream.zchat.entity.enums.GroupStatusEnum;
+import code.dream.zchat.entity.po.Group;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.po.UserContact;
 import code.dream.zchat.entity.po.UserContactApply;
@@ -245,6 +247,84 @@ class UserContactServiceImplTest {
         ContactInfoRes res = service.getContactInfo("a@b.com");
 
         assertThat(res.getContactId()).isEqualTo("U2");
+    }
+
+    @Test
+    void nonFriendContactInfoHidesSessionAndProfile() {
+        loginAs("U1");
+        User target = new User();
+        target.setUserId("U2");
+        target.setNickname("陌生人");
+        target.setGender(1);
+        target.setPersonDesc("secret");
+        when(userMapper.findByEmailOrUserId("U2")).thenReturn(target);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(null);
+
+        ContactInfoRes res = service.getContactInfo("U2");
+
+        assertThat(res.getContactId()).isEqualTo("U2");
+        assertThat(res.getContactName()).isEqualTo("陌生人");
+        assertThat(res.getContactStatus()).isEqualTo(0);
+        assertThat(res.getGender()).isNull();
+        assertThat(res.getPersonDesc()).isNull();
+        assertThat(res.getSessionId()).isNull();
+    }
+
+    @Test
+    void nonMemberGroupInfoHidesMemberCountAndSession() {
+        loginAs("U1");
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupName("测试群");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectById("G1")).thenReturn(group);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(null);
+
+        ContactInfoRes res = service.getContactInfo("G1");
+
+        assertThat(res.getContactName()).isEqualTo("测试群");
+        assertThat(res.getMemberCount()).isNull();
+        assertThat(res.getGroupStatus()).isNull();
+        assertThat(res.getSessionId()).isNull();
+        verify(userContactMapper, never()).selectCount(any());
+    }
+
+    @Test
+    void dissolvedGroupInfoIsHiddenFromNonMember() {
+        loginAs("U1");
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupName("已解散群");
+        group.setStatus(GroupStatusEnum.DISSOLVE.getStatus());
+        when(groupMapper.selectById("G1")).thenReturn(group);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(null);
+
+        assertThat(service.getContactInfo("G1")).isNull();
+    }
+
+    @Test
+    void memberGroupInfoKeepsMemberCountAndSession() {
+        loginAs("U1");
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupName("测试群");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        UserContact member = new UserContact();
+        member.setUserId("U1");
+        member.setContactId("G1");
+        member.setContactType(1);
+        member.setStatus(1);
+        member.setRemark("我的群");
+        when(groupMapper.selectById("G1")).thenReturn(group);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(member);
+        when(userContactMapper.selectCount(any())).thenReturn(2L);
+
+        ContactInfoRes res = service.getContactInfo("G1");
+
+        assertThat(res.getContactName()).isEqualTo("我的群");
+        assertThat(res.getMemberCount()).isEqualTo(2);
+        assertThat(res.getGroupStatus()).isEqualTo(GroupStatusEnum.NORMAL.getStatus());
+        assertThat(res.getSessionId()).isNotBlank();
     }
 
     // 对方允许直接添加时，申请里填写的备注和朋友圈权限也要落到新关系上

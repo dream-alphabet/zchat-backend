@@ -34,7 +34,12 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.List;
+import javax.imageio.ImageIO;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -98,6 +103,16 @@ class MomentsPostServiceImplTest {
         UserContextUtils.removeUser();
     }
 
+    private static byte[] png() {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ImageIO.write(new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB), "png", out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     // 文字和文件都为空直接拒绝
     @Test
     void publishEmptyContentRejected() {
@@ -112,7 +127,7 @@ class MomentsPostServiceImplTest {
     void publishOverUploadQuotaRejected() {
         PublishMomentsReq req = new PublishMomentsReq();
         req.setContent("带图");
-        req.setFiles(List.of(new MockMultipartFile("files", "a.jpg", "image/jpeg", new byte[]{1})));
+        req.setFiles(List.of(new MockMultipartFile("files", "a.png", "image/png", png())));
         when(redisUtils.tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong())).thenReturn(false);
 
         assertThatThrownBy(() -> service.publish(req))
@@ -127,14 +142,15 @@ class MomentsPostServiceImplTest {
     void publishPrepareFailureDoesNotChargeUploadQuota() {
         PublishMomentsReq req = new PublishMomentsReq();
         req.setContent("带图");
-        req.setFiles(List.of(new MockMultipartFile("files", "a.jpg", "image/jpeg", new byte[]{1})));
+        byte[] image = png();
+        req.setFiles(List.of(new MockMultipartFile("files", "a.png", "image/png", image)));
         when(chatFileService.prepare(any(), any(), any())).thenThrow(new AppException("文件保存失败"));
 
         assertThatThrownBy(() -> service.publish(req))
                 .isInstanceOf(AppException.class)
                 .hasMessage("文件保存失败");
         verify(redisUtils).tryAddQuota(anyString(), anyString(), anyLong(), anyLong(), anyLong());
-        verify(redisUtils).refundQuota(anyString(), anyString(), eq(1L));
+        verify(redisUtils).refundQuota(anyString(), anyString(), eq((long) image.length));
         verify(momentsPostMapper, never()).insert(any(MomentsPost.class));
     }
 
@@ -143,7 +159,8 @@ class MomentsPostServiceImplTest {
     void publishRollbackRefundsUploadQuota() {
         PublishMomentsReq req = new PublishMomentsReq();
         req.setContent("带图");
-        req.setFiles(List.of(new MockMultipartFile("files", "a.jpg", "image/jpeg", new byte[]{1})));
+        byte[] image = png();
+        req.setFiles(List.of(new MockMultipartFile("files", "a.png", "image/png", image)));
         ChatFileService.PreparedFile prepared = new ChatFileService.PreparedFile(
                 "/tmp/a.tmp", "hash", "/tmp", "a.jpg", 1L,
                 code.dream.zchat.entity.enums.FileTypeEnum.IMAGE);
@@ -172,12 +189,12 @@ class MomentsPostServiceImplTest {
         ArgumentCaptor<String> quotaKeyCaptor = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> reservationCaptor = ArgumentCaptor.forClass(String.class);
         verify(redisUtils).tryAddQuota(quotaKeyCaptor.capture(), reservationCaptor.capture(),
-                eq(1L), anyLong(), anyLong());
+                eq((long) image.length), anyLong(), anyLong());
         String quotaKey = quotaKeyCaptor.getValue();
         String reservation = reservationCaptor.getValue();
         assertThat(quotaKey).startsWith("quota:upload:minute:U1");
         assertThat(reservation).startsWith(quotaKey + ":refund:");
-        verify(redisUtils).refundQuota(quotaKey, reservation, 1L);
+        verify(redisUtils).refundQuota(quotaKey, reservation, image.length);
         verify(chatFileService).discard(prepared);
     }
 
@@ -354,7 +371,7 @@ class MomentsPostServiceImplTest {
     @Test
     void publishVideoWithImagesRejected() {
         PublishMomentsReq req = new PublishMomentsReq();
-        MockMultipartFile image = new MockMultipartFile("files", "a.jpg", "image/jpeg", new byte[]{1});
+        MockMultipartFile image = new MockMultipartFile("files", "a.png", "image/png", png());
         MockMultipartFile video = new MockMultipartFile("files", "a.mp4", "video/mp4", new byte[]{1});
         req.setFiles(List.of(image, video));
 
