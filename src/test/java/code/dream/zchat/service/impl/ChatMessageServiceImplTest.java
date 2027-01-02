@@ -680,4 +680,47 @@ class ChatMessageServiceImplTest {
 
         verify(chatMessageMapper).insert(any(ChatMessage.class));
     }
+
+    // 转发只带消息本体：剥离引用快照与 @ 字段，保留 duration 等其它 data 键
+    @Test
+    void shareStripsReplyAndMentionDataPreservingOthers() {
+        UserContact target = new UserContact();
+        target.setUserId("U1");
+        target.setContactId("U2");
+        target.setContactType(0);
+        target.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(target);
+        UserContact reverse = new UserContact();
+        reverse.setUserId("U2");
+        reverse.setContactId("U1");
+        reverse.setContactType(0);
+        reverse.setStatus(1);
+        when(userContactMapper.findByUserIdAndContactId("U2", "U1")).thenReturn(reverse);
+        ChatSessionUser sourceSession = new ChatSessionUser();
+        sourceSession.setSessionId("s0");
+        ChatSessionUser targetSession = new ChatSessionUser();
+        targetSession.setSessionId("s1");
+        when(chatSessionUserMapper.selectOne(any())).thenReturn(sourceSession, targetSession);
+        ChatMessage source = sentMessage();
+        source.setData("{\"reply\":{\"messageId\":55},\"atUserIds\":[\"U2\"],"
+                + "\"atNames\":{\"U2\":\"张三\"},\"atAll\":true,\"duration\":5}");
+        when(chatMessageMapper.selectByIdForUpdate(1L)).thenReturn(source);
+        when(chatMessageMapper.insert(any(ChatMessage.class))).thenAnswer(invocation -> {
+            ChatMessage inserted = invocation.getArgument(0);
+            inserted.setMessageId(99L);
+            return 1;
+        });
+
+        service.share(req("U2", 0));
+
+        org.mockito.ArgumentCaptor<ChatMessage> captor =
+                org.mockito.ArgumentCaptor.forClass(ChatMessage.class);
+        verify(chatMessageMapper).insert(captor.capture());
+        cn.hutool.json.JSONObject data = cn.hutool.json.JSONUtil.parseObj(captor.getValue().getData());
+        assertThat(data.containsKey("reply")).isFalse();
+        assertThat(data.containsKey("atUserIds")).isFalse();
+        assertThat(data.containsKey("atNames")).isFalse();
+        assertThat(data.containsKey("atAll")).isFalse();
+        assertThat(data.getInt("duration")).isEqualTo(5);
+    }
 }

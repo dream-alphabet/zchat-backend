@@ -22,6 +22,8 @@ import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
@@ -363,6 +365,8 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
         message.setSendTime(now);
         message.setContactId(contactId);
         message.setContactType(contactTypeEnum.getType());
+        // 转发只带消息本体：剥离原会话的引用快照与 @ 对象，避免跨群误标有人@我或引用错会话
+        message.setData(stripChatDataExtras(message.getData()));
         // 插入消息
         save(message);
         // 转发聊天记录快照时复制快照文件关系，接收方才能访问快照里的文件
@@ -428,5 +432,27 @@ public class ChatMessageServiceImpl extends ServiceImpl<ChatMessageMapper, ChatM
             aiRobotService.triggerReply(sessionId, senderUserId, message.getMessageType(), message.getFileType(),
                     message.getMessageContent(), message.getFileName(), message.getFileId());
         }
+    }
+
+    private String stripChatDataExtras(String data) {
+        if (StringTools.isEmpty(data)) {
+            return data;
+        }
+        JSONObject obj;
+        try {
+            obj = JSONUtil.parseObj(data);
+        } catch (Exception e) {
+            return data;
+        }
+        boolean hasExtras = obj.containsKey("reply") || obj.containsKey("atUserIds")
+                || obj.containsKey("atNames") || obj.containsKey("atAll");
+        if (!hasExtras) {
+            return data;
+        }
+        obj.remove("reply");
+        obj.remove("atUserIds");
+        obj.remove("atNames");
+        obj.remove("atAll");
+        return obj.isEmpty() ? null : obj.toString();
     }
 }

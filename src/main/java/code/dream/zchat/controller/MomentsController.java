@@ -80,6 +80,16 @@ public class MomentsController {
         return Result.success(momentsLikeService.toggleLike(postId, userId));
     }
 
+    @PostMapping("/{postId}/delete")
+    @Operation(summary = "删除朋友圈动态（仅发布者可操作）")
+    @RateLimit(action = "moments:post:delete", limit = 30)
+    public Result<Boolean> deletePost(
+            @Parameter(description = "动态ID") @PathVariable("postId") Integer postId) {
+        String userId = UserContextUtils.getUser().getUserId();
+        momentsPostService.deletePost(postId, userId);
+        return Result.success(true);
+    }
+
     @GetMapping("/{postId}/comments")
     @Operation(summary = "分页获取动态评论（按时间倒序）")
     @RateLimit(action = "moments:comments", limit = 60)

@@ -10,7 +10,32 @@
                  LEFT JOIN group_info gi
                            ON LEFT(uca.contact_id, 1) = 'G'
                                AND uca.contact_id = gi.group_id
-        WHERE uca.receive_user_id = #{receiveUserId}
+        WHERE (
+            (uca.contact_type = 0 AND uca.receive_user_id = #{userId})
+            OR (
+                uca.contact_type = 1
+                AND EXISTS (
+                    SELECT 1
+                    FROM group_info gi
+                    WHERE gi.group_id = uca.contact_id
+                      AND gi.status = 0
+                      AND (
+                          gi.group_owner_id = #{userId}
+                          OR EXISTS (
+                              SELECT 1
+                              FROM group_admin ga
+                              JOIN user_contact uc
+                                ON uc.user_id = ga.user_id
+                               AND uc.contact_id = ga.group_id
+                               AND uc.contact_type = 1
+                               AND uc.status = 1
+                              WHERE ga.group_id = uca.contact_id
+                                AND ga.user_id = #{userId}
+                          )
+                      )
+                )
+            )
+        )
         ORDER BY uca.apply_time DESC
     </select>
 
@@ -29,15 +54,40 @@
     <select id="getUnreadCountWithCursor" resultType="code.dream.zchat.websocket.entity.UnreadCountDO">
         SELECT COUNT(apply_id) AS unread_count,
                MAX(apply_id) AS last_message_id
-        FROM user_contact_apply
-        WHERE receive_user_id = #{receiveUserId}
-          AND status = 0
+        FROM user_contact_apply uca
+        WHERE uca.status = 0
+          AND (
+              (uca.contact_type = 0 AND uca.receive_user_id = #{userId})
+              OR (
+                  uca.contact_type = 1
+                  AND EXISTS (
+                      SELECT 1
+                      FROM group_info gi
+                      WHERE gi.group_id = uca.contact_id
+                        AND gi.status = 0
+                        AND (
+                            gi.group_owner_id = #{userId}
+                            OR EXISTS (
+                                SELECT 1
+                                FROM group_admin ga
+                                JOIN user_contact uc
+                                  ON uc.user_id = ga.user_id
+                                 AND uc.contact_id = ga.group_id
+                                 AND uc.contact_type = 1
+                                 AND uc.status = 1
+                                WHERE ga.group_id = uca.contact_id
+                                  AND ga.user_id = #{userId}
+                            )
+                        )
+                  )
+              )
+          )
         <choose>
             <when test="lastApplyId != null">
-                AND apply_id &gt; #{lastApplyId}
+                AND uca.apply_id &gt; #{lastApplyId}
             </when>
             <otherwise>
-                AND apply_time &gt; #{lastOffTime}
+                AND uca.apply_time &gt; #{lastOffTime}
             </otherwise>
         </choose>
     </select>

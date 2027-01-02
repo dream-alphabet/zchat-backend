@@ -27,4 +27,12 @@ public interface IGroupService extends IService<Group> {
     void dissolve(String groupId);
 
     void updateGroup(String groupId, UpdateGroupReq updateGroupReq);
+
+    void setAdmin(String groupId, String userId);
+
+    void removeAdmin(String groupId, String userId);
+
+    void removeMember(String groupId, String userId);
+
+    void transferOwner(String groupId, String userId);
 }

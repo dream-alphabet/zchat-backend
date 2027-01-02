@@ -13,4 +13,6 @@ public class GetGroupSettingsRes {
     private List<UserContactRes> members;
     @Schema(description = "群聊信息")
     private Group group;
+    @Schema(description = "管理员用户id列表")
+    private List<String> adminUserIds;
 }

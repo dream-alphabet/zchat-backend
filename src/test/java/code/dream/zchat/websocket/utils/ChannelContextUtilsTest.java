@@ -6,6 +6,7 @@ import code.dream.zchat.entity.enums.CallStatusEnum;
 import code.dream.zchat.entity.enums.MessageTypeEnum;
 import code.dream.zchat.entity.enums.RTCSignalEnum;
 import code.dream.zchat.entity.po.ChatMessage;
+import code.dream.zchat.entity.res.contact.ContactApplyRes;
 import code.dream.zchat.mapper.ChatMessageMapper;
 import code.dream.zchat.mapper.ChatSessionUserMapper;
 import code.dream.zchat.mapper.UserContactMapper;
@@ -195,6 +196,38 @@ class ChannelContextUtilsTest {
         Object strangerSent = stranger.readOutbound();
         assertThat(strangerSent).isNull();
         friend.finishAndReleaseAll();
+        stranger.finishAndReleaseAll();
+    }
+
+    @Test
+    void contactApplySentToEachExplicitReceiverOnce() {
+        EmbeddedChannel owner = new EmbeddedChannel();
+        EmbeddedChannel admin = new EmbeddedChannel();
+        EmbeddedChannel stranger = new EmbeddedChannel();
+        utils.addChannel(owner, "U1").join();
+        utils.addChannel(admin, "U2").join();
+        utils.addChannel(stranger, "U3").join();
+        ContactApplyRes apply = new ContactApplyRes();
+        apply.setApplyId(9);
+        apply.setApplyUserId("U9");
+        apply.setReceiveUserId("U1");
+        apply.setContactType(1);
+        apply.setContactId("G1");
+
+        utils.sendContactApply(apply, List.of("U1", "U2", "U1", " "));
+
+        Object ownerSent = owner.readOutbound();
+        assertThat(ownerSent).isInstanceOf(TextWebSocketFrame.class);
+        assertThat(((TextWebSocketFrame) ownerSent).text()).contains("contactApply").contains("\"applyId\":9");
+        Object adminSent = admin.readOutbound();
+        assertThat(adminSent).isInstanceOf(TextWebSocketFrame.class);
+        assertThat(((TextWebSocketFrame) adminSent).text()).contains("\"applyId\":9");
+        Object adminExtra = admin.readOutbound();
+        Object strangerSent = stranger.readOutbound();
+        assertThat(adminExtra).isNull();
+        assertThat(strangerSent).isNull();
+        owner.finishAndReleaseAll();
+        admin.finishAndReleaseAll();
         stranger.finishAndReleaseAll();
     }
 

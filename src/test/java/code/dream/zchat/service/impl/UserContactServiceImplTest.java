@@ -2,6 +2,7 @@ package code.dream.zchat.service.impl;
 
 import code.dream.zchat.entity.enums.UserContactApplyStatusEnum;
 import code.dream.zchat.entity.enums.GroupStatusEnum;
+import code.dream.zchat.entity.enums.JoinTypeEnum;
 import code.dream.zchat.entity.po.Group;
 import code.dream.zchat.entity.po.User;
 import code.dream.zchat.entity.po.UserContact;
@@ -14,6 +15,7 @@ import code.dream.zchat.entity.res.contact.ContactInfoRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IChatSessionService;
+import code.dream.zchat.service.GroupRoleGuard;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import org.junit.jupiter.api.AfterEach;
@@ -53,6 +55,8 @@ class UserContactServiceImplTest {
     ChannelContextUtils channelContextUtils;
     @Mock
     IChatSessionService chatSessionService;
+    @Mock
+    GroupRoleGuard groupRoleGuard;
 
     UserContactServiceImpl service;
 
@@ -68,7 +72,7 @@ class UserContactServiceImplTest {
                         new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
                 UserContact.class);
         service = new UserContactServiceImpl(userMapper, groupMapper, userContactMapper, userContactApplyMapper,
-                chatSessionMapper, chatSessionUserMapper, channelContextUtils, chatSessionService);
+                chatSessionMapper, chatSessionUserMapper, channelContextUtils, chatSessionService, groupRoleGuard);
         ReflectionTestUtils.setField(service, "baseMapper", userContactMapper);
     }
 
@@ -92,7 +96,7 @@ class UserContactServiceImplTest {
         contact.setContactId("U2");
         contact.setContactType(0);
         contact.setStatus(1);
-        when(userContactMapper.findByUserIdAndContactId("U1", "U2")).thenReturn(contact);
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U1", "U2")).thenReturn(contact);
 
         assertThatThrownBy(() -> service.delContact("U2", 1))
                 .isInstanceOf(AppException.class)
@@ -202,12 +206,12 @@ class UserContactServiceImplTest {
         contact.setContactId("G1");
         contact.setContactType(1);
         contact.setStatus(1);
-        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(contact);
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U1", "G1")).thenReturn(contact);
         code.dream.zchat.entity.po.Group group = new code.dream.zchat.entity.po.Group();
         group.setGroupId("G1");
         group.setGroupOwnerId("U1");
         group.setStatus(code.dream.zchat.entity.enums.GroupStatusEnum.NORMAL.getStatus());
-        when(groupMapper.selectById("G1")).thenReturn(group);
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
 
         assertThatThrownBy(() -> service.delContact("G1", 1))
                 .isInstanceOf(AppException.class)
@@ -363,6 +367,8 @@ class UserContactServiceImplTest {
         exist.setStatus(UserContactApplyStatusEnum.REJECT.getStatus());
         when(userContactApplyMapper.selectOne(any())).thenReturn(exist);
         ContactApplyRes res = new ContactApplyRes();
+        res.setContactType(0);
+        res.setReceiveUserId("U2");
         when(userContactApplyMapper.getContactApplyById(5)).thenReturn(res);
         SendApplyReq req = new SendApplyReq();
         req.setContactId("U2");
@@ -371,12 +377,12 @@ class UserContactServiceImplTest {
         org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
         try {
             service.sendApply(req);
-            verify(channelContextUtils, never()).sendContactApply(any());
+            verify(channelContextUtils, never()).sendContactApply(any(), any());
             for (org.springframework.transaction.support.TransactionSynchronization sync :
                     org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()) {
                 sync.afterCommit();
             }
-            verify(channelContextUtils).sendContactApply(res);
+            verify(channelContextUtils).sendContactApply(eq(res), eq(java.util.List.of("U2")));
         } finally {
             org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
         }
@@ -579,6 +585,281 @@ class UserContactServiceImplTest {
         assertThat(res.getDisturb()).isEqualTo(1);
         assertThat(res.getPersonDesc()).isEqualTo("签名");
         assertThat(res.getCanViewMoments()).isFalse();
+    }
+
+    @Test
+    void groupMemberLeaveLocksGroupAndDeletesAdminRole() {
+        loginAs("U1");
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U2");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U1", "G1"))
+                .thenReturn(contactRow("U1", "G1", 1, 1));
+
+        service.delContact("G1", 1);
+
+        verify(groupMapper).selectByIdForUpdate("G1");
+        verify(groupRoleGuard).deleteAdmin("G1", "U1");
+        verify(userContactMapper).updateUserContactStatus("U1", "G1",
+                code.dream.zchat.entity.enums.UserContactStatusEnum.DELETE.getStatus());
+        verify(channelContextUtils).removeFromGroup("U1", "G1");
+        verify(channelContextUtils).sendDeleteContact("U1", "G1", 1);
+    }
+
+    @Test
+    void directGroupJoinClearsStaleAdminRole() {
+        loginAs("U1");
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U2");
+        group.setJoinType(JoinTypeEnum.DIRECT_ADD.getType());
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(null);
+        User applicant = new User();
+        applicant.setUserId("U1");
+        applicant.setNickname("申请人");
+        when(userMapper.selectById("U1")).thenReturn(applicant);
+        SendApplyReq req = new SendApplyReq();
+        req.setContactId("G1");
+
+        assertThat(service.sendApply(req)).isEqualTo(JoinTypeEnum.DIRECT_ADD.getType());
+
+        verify(groupRoleGuard).deleteAdmin("G1", "U1");
+    }
+
+    @Test
+    void handleGroupApplyAgreeClearsStaleAdminRole() {
+        loginAs("U1");
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U1");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        UserContactApply apply = new UserContactApply();
+        apply.setApplyId(7);
+        apply.setApplyUserId("U5");
+        apply.setContactId("G1");
+        apply.setContactType(1);
+        apply.setReceiveUserId("U1");
+        apply.setStatus(UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        when(userContactApplyMapper.selectById(7)).thenReturn(apply);
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(groupRoleGuard.isOwner(group, "U1")).thenReturn(true);
+        when(userContactApplyMapper.update(any())).thenReturn(1);
+        User applicant = new User();
+        applicant.setUserId("U5");
+        applicant.setNickname("申请人");
+        when(userMapper.selectById("U5")).thenReturn(applicant);
+        HandleApplyReq req = new HandleApplyReq();
+        req.setApplyId(7);
+        req.setStatus(UserContactApplyStatusEnum.AGREE.getStatus());
+
+        service.handleApply(req);
+
+        verify(userContactApplyMapper).update(any());
+        verify(groupRoleGuard).deleteAdmin("G1", "U5");
+        verify(chatSessionUserMapper).upsertSessionUser(eq("U5"), eq("G1"), anyString());
+    }
+
+    @Test
+    void groupApplyNotifiesOwnerAndActiveAdmins() {
+        loginAs("U1");
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U2");
+        group.setJoinType(JoinTypeEnum.NEED_CHECK.getType());
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(null);
+        when(userContactApplyMapper.selectByApplyUserAndContactForUpdate("U1", "G1")).thenReturn(null);
+        when(userContactApplyMapper.insert(any(UserContactApply.class))).thenReturn(1);
+        ContactApplyRes res = new ContactApplyRes();
+        res.setContactType(1);
+        res.setContactId("G1");
+        res.setReceiveUserId("U2");
+        res.setApplyUserId("U1");
+        when(userContactApplyMapper.getContactApplyById(any())).thenReturn(res);
+        when(groupRoleGuard.listAdminIdsForShare("G1")).thenReturn(List.of("U2", "U3", "U4"));
+        SendApplyReq req = new SendApplyReq();
+        req.setContactId("G1");
+        req.setApplyInfo("hi");
+
+        assertThat(service.sendApply(req)).isEqualTo(JoinTypeEnum.NEED_CHECK.getType());
+
+        verify(channelContextUtils).sendContactApply(eq(res), eq(List.of("U2", "U3", "U4")));
+        verify(userContactApplyMapper).selectByApplyUserAndContactForUpdate("U1", "G1");
+        verify(userContactApplyMapper, never()).selectOne(any());
+    }
+
+    @Test
+    void reappliedGroupApplyNotifiesCurrentOwnerAndAdminsNotHistoricalReceiver() {
+        loginAs("U1");
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U2");
+        group.setJoinType(JoinTypeEnum.NEED_CHECK.getType());
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(null);
+        UserContactApply exist = new UserContactApply();
+        exist.setApplyId(9);
+        exist.setApplyUserId("U1");
+        exist.setContactId("G1");
+        exist.setContactType(1);
+        exist.setReceiveUserId("U3");
+        exist.setStatus(UserContactApplyStatusEnum.REJECT.getStatus());
+        when(userContactApplyMapper.selectByApplyUserAndContactForUpdate("U1", "G1")).thenReturn(exist);
+        when(userContactApplyMapper.update(any())).thenReturn(1);
+        ContactApplyRes res = new ContactApplyRes();
+        res.setContactType(1);
+        res.setContactId("G1");
+        res.setReceiveUserId("U3");
+        res.setApplyUserId("U1");
+        when(userContactApplyMapper.getContactApplyById(9)).thenReturn(res);
+        when(groupRoleGuard.listAdminIdsForShare("G1")).thenReturn(List.of("U4"));
+        SendApplyReq req = new SendApplyReq();
+        req.setContactId("G1");
+        req.setApplyInfo("hi again");
+
+        assertThat(service.sendApply(req)).isEqualTo(JoinTypeEnum.NEED_CHECK.getType());
+
+        verify(channelContextUtils).sendContactApply(eq(res), eq(List.of("U2", "U4")));
+    }
+
+    @Test
+    void groupSendApplyUsesCurrentReadForMembershipAfterGroupLock() {
+        loginAs("U1");
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U2");
+        group.setJoinType(JoinTypeEnum.NEED_CHECK.getType());
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(userContactMapper.findByUserIdAndContactId("U1", "G1")).thenReturn(null);
+        when(userContactMapper.findByUserIdAndContactIdForUpdate("U1", "G1")).thenReturn(contactRow("U1", "G1", 1, 1));
+        SendApplyReq req = new SendApplyReq();
+        req.setContactId("G1");
+
+        assertThatThrownBy(() -> service.sendApply(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("已经添加为好友");
+
+        verify(userContactMapper).findByUserIdAndContactIdForUpdate("U1", "G1");
+        verify(userContactApplyMapper, never()).insert(any(UserContactApply.class));
+    }
+
+    @Test
+    void transferredOldOwnerCannotHandleGroupApplyEvenIfReceiveUserIdMatches() {
+        loginAs("U1");
+        UserContactApply apply = new UserContactApply();
+        apply.setApplyId(3);
+        apply.setApplyUserId("U5");
+        apply.setContactId("G1");
+        apply.setContactType(1);
+        apply.setReceiveUserId("U1");
+        apply.setStatus(UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        when(userContactApplyMapper.selectById(3)).thenReturn(apply);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U3");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(groupRoleGuard.isOwner(group, "U1")).thenReturn(false);
+        when(groupRoleGuard.isAdminForShare("G1", "U1")).thenReturn(false);
+        HandleApplyReq req = new HandleApplyReq();
+        req.setApplyId(3);
+        req.setStatus(UserContactApplyStatusEnum.REJECT.getStatus());
+
+        assertThatThrownBy(() -> service.handleApply(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("您无权处理该申请");
+        verify(groupMapper).selectByIdForUpdate("G1");
+        verify(userContactApplyMapper, never()).update(any());
+    }
+
+    @Test
+    void newOwnerCanHandleGroupApplyAddressedToOldOwner() {
+        loginAs("U3");
+        UserContactApply apply = new UserContactApply();
+        apply.setApplyId(3);
+        apply.setApplyUserId("U5");
+        apply.setContactId("G1");
+        apply.setContactType(1);
+        apply.setReceiveUserId("U1");
+        apply.setStatus(UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        when(userContactApplyMapper.selectById(3)).thenReturn(apply);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U3");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(groupRoleGuard.isOwner(group, "U3")).thenReturn(true);
+        when(userContactApplyMapper.update(any())).thenReturn(1);
+        HandleApplyReq req = new HandleApplyReq();
+        req.setApplyId(3);
+        req.setStatus(UserContactApplyStatusEnum.REJECT.getStatus());
+
+        service.handleApply(req);
+
+        verify(userContactApplyMapper).update(any());
+    }
+
+    @Test
+    void adminCanHandleGroupApplyAddressedToOwner() {
+        loginAs("U2");
+        UserContactApply apply = new UserContactApply();
+        apply.setApplyId(3);
+        apply.setApplyUserId("U5");
+        apply.setContactId("G1");
+        apply.setContactType(1);
+        apply.setReceiveUserId("U1");
+        apply.setStatus(UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        when(userContactApplyMapper.selectById(3)).thenReturn(apply);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U1");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(groupRoleGuard.isOwner(group, "U2")).thenReturn(false);
+        when(groupRoleGuard.isAdminForShare("G1", "U2")).thenReturn(true);
+        when(userContactApplyMapper.update(any())).thenReturn(1);
+        HandleApplyReq req = new HandleApplyReq();
+        req.setApplyId(3);
+        req.setStatus(UserContactApplyStatusEnum.REJECT.getStatus());
+
+        service.handleApply(req);
+
+        verify(userContactApplyMapper).update(any());
+    }
+
+    @Test
+    void ordinaryMemberCannotHandleGroupApply() {
+        loginAs("U2");
+        UserContactApply apply = new UserContactApply();
+        apply.setApplyId(3);
+        apply.setApplyUserId("U5");
+        apply.setContactId("G1");
+        apply.setContactType(1);
+        apply.setReceiveUserId("U1");
+        apply.setStatus(UserContactApplyStatusEnum.WAIT_HANDLE.getStatus());
+        when(userContactApplyMapper.selectById(3)).thenReturn(apply);
+        Group group = new Group();
+        group.setGroupId("G1");
+        group.setGroupOwnerId("U1");
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        when(groupMapper.selectByIdForUpdate("G1")).thenReturn(group);
+        when(groupRoleGuard.isOwner(group, "U2")).thenReturn(false);
+        when(groupRoleGuard.isAdminForShare("G1", "U2")).thenReturn(false);
+        HandleApplyReq req = new HandleApplyReq();
+        req.setApplyId(3);
+        req.setStatus(UserContactApplyStatusEnum.REJECT.getStatus());
+
+        assertThatThrownBy(() -> service.handleApply(req))
+                .isInstanceOf(AppException.class)
+                .hasMessage("您无权处理该申请");
+        verify(userContactApplyMapper, never()).update(any());
     }
 
     private UserContact contactRow(String userId, String contactId, int contactType, int status) {

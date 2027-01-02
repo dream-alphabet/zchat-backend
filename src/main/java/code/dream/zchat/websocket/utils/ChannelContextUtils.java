@@ -32,7 +32,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -636,13 +639,28 @@ public class ChannelContextUtils {
     }
 
     /**
-     * 发送联系人申请
-     *
-     * @param contactApply 联系人申请数据
+     * 推送朋友圈互动提醒（点赞/评论/回复）给动态作者或被回复人
      */
-    public void sendContactApply(ContactApplyRes contactApply) {
-        String receiveUserId = contactApply.getReceiveUserId();
-        sendToClient(new ServerMsg(ServerMsgTypeEnum.CONTACT_APPLY.getType(), contactApply), UserContactTypeEnum.USER.getType(), receiveUserId);
+    public void sendMomentsInteraction(String userId, Object payload) {
+        sendToClient(new ServerMsg(ServerMsgTypeEnum.MOMENTS_INTERACTION.getType(), payload),
+                UserContactTypeEnum.USER.getType(), userId);
+    }
+
+    /**
+     * 发送联系人申请给指定接收人（群申请发给群主和管理员）
+     */
+    public void sendContactApply(ContactApplyRes contactApply, Collection<String> userIds) {
+        if (userIds == null) {
+            return;
+        }
+        Set<String> receivers = new LinkedHashSet<>(userIds);
+        for (String userId : receivers) {
+            if (userId == null || userId.isBlank()) {
+                continue;
+            }
+            sendToClient(new ServerMsg(ServerMsgTypeEnum.CONTACT_APPLY.getType(), contactApply),
+                    UserContactTypeEnum.USER.getType(), userId);
+        }
     }
 
     // 发送联系人改变消息

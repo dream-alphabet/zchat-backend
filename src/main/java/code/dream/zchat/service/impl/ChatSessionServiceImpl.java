@@ -384,7 +384,142 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
 
     private record MessageCheck(UserContactTypeEnum contactTypeEnum, MessageTypeEnum messageTypeEnum,
                                 String messageContent, String contactId, UserContact userContact,
-                                String sessionId) {
+                                String sessionId, Long minSendTime) {
+    }
+
+    // 可被引用的消息类型（与撤回/转发白名单一致）
+    private static final java.util.Set<Integer> QUOTABLE_MESSAGE_TYPES = java.util.Set.of(
+            MessageTypeEnum.TEXT.getType(), MessageTypeEnum.FILE.getType(),
+            MessageTypeEnum.PERSONAL_CARD.getType(), MessageTypeEnum.VOICE.getType(),
+            MessageTypeEnum.CHAT_RECORD.getType());
+    private static final int REPLY_PREVIEW_LENGTH = 100;
+    private static final int MAX_AT_USERS = 20;
+    private static final int MAX_AT_NAME_LENGTH = 50;
+
+    // 引用快照与 @ 提及统一由服务端归一化：客户端只能提 messageId 与名字，快照内容以服务端为准
+    private String normalizeDataExtras(String rawData, UserContactTypeEnum contactTypeEnum,
+                                       MessageTypeEnum messageTypeEnum, MessageCheck check,
+                                       String senderUserId) {
+        if (StringTools.isEmpty(rawData)) {
+            return rawData;
+        }
+        JSONObject obj = JSONUtil.parseObj(rawData);
+        Object replyRaw = obj.get("reply");
+        Object atIdsRaw = obj.get("atUserIds");
+        Object atNamesRaw = obj.get("atNames");
+        Object atAllRaw = obj.get("atAll");
+        if (replyRaw instanceof JSONNull) {
+            replyRaw = null;
+        }
+        if (atIdsRaw instanceof JSONNull) {
+            atIdsRaw = null;
+        }
+        if (atNamesRaw instanceof JSONNull) {
+            atNamesRaw = null;
+        }
+        if (atAllRaw instanceof JSONNull) {
+            atAllRaw = null;
+        }
+        if (replyRaw == null && atIdsRaw == null && atNamesRaw == null && atAllRaw == null) {
+            return rawData;
+        }
+        obj.remove("reply");
+        obj.remove("atUserIds");
+        obj.remove("atNames");
+        obj.remove("atAll");
+        if (replyRaw != null) {
+            obj.set("reply", buildReplySnapshot(replyRaw, check, senderUserId));
+        }
+        if (contactTypeEnum == UserContactTypeEnum.GROUP && messageTypeEnum == MessageTypeEnum.TEXT) {
+            applyMentions(obj, atIdsRaw, atNamesRaw, atAllRaw, check.contactId());
+        }
+        return obj.toString();
+    }
+
+    private JSONObject buildReplySnapshot(Object replyRaw, MessageCheck check, String senderUserId) {
+        if (!(replyRaw instanceof JSONObject replyObj)) {
+            throw new AppException("引用的消息不存在或已撤回");
+        }
+        Long replyId;
+        try {
+            replyId = replyObj.getLong("messageId");
+        } catch (Exception e) {
+            throw new AppException("引用的消息不存在或已撤回");
+        }
+        if (replyId == null || replyId <= 0) {
+            throw new AppException("引用的消息不存在或已撤回");
+        }
+        ChatMessageRes target = chatMessageMapper.selectChatMessageById(replyId, senderUserId);
+        if (target == null
+                || !check.sessionId().equals(target.getSessionId())
+                || !MessageStatusEnum.SENT.getStatus().equals(target.getStatus())
+                || !QUOTABLE_MESSAGE_TYPES.contains(target.getMessageType())
+                || (check.minSendTime() != null && (target.getSendTime() == null
+                || target.getSendTime() < check.minSendTime()))) {
+            throw new AppException("引用的消息不存在或已撤回");
+        }
+        JSONObject reply = new JSONObject();
+        // shortcut: 引用快照是发送时副本，原消息后来被撤回不会追溯隐藏；需要更严格语义时按 reply.messageId 校验状态
+        reply.set("messageId", replyId);
+        reply.set("sendUserId", target.getSendUserId() == null ? "" : target.getSendUserId());
+        reply.set("sendUserName", target.getSendUserNickname() == null ? "" : target.getSendUserNickname());
+        reply.set("messageType", target.getMessageType());
+        String content = "";
+        if (MessageTypeEnum.TEXT.getType().equals(target.getMessageType()) && target.getMessageContent() != null) {
+            String text = target.getMessageContent();
+            content = text.codePointCount(0, text.length()) > REPLY_PREVIEW_LENGTH
+                    ? StringTools.substringByCodePoints(text, REPLY_PREVIEW_LENGTH) : text;
+        }
+        reply.set("content", content);
+        return reply;
+    }
+
+    private void applyMentions(JSONObject obj, Object atIdsRaw, Object atNamesRaw,
+                               Object atAllRaw, String groupId) {
+        java.util.List<String> ids = new ArrayList<>();
+        if (atIdsRaw != null) {
+            if (!(atIdsRaw instanceof cn.hutool.json.JSONArray arr)) {
+                throw new AppException("提及用户无效");
+            }
+            java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+            for (Object item : arr) {
+                if (!(item instanceof String s) || s.trim().isEmpty()) {
+                    throw new AppException("提及用户无效");
+                }
+                seen.add(s.trim());
+            }
+            if (seen.size() > MAX_AT_USERS) {
+                throw new AppException("提及用户无效");
+            }
+            for (String id : seen) {
+                UserContact member = userContactMapper.findByUserIdAndContactId(id, groupId);
+                if (member == null
+                        || !UserContactTypeEnum.GROUP.getType().equals(member.getContactType())
+                        || !UserContactStatusEnum.FRIEND.getStatus().equals(member.getStatus())) {
+                    throw new AppException("被@的用户不在群聊中");
+                }
+                ids.add(id);
+            }
+        }
+        if (!ids.isEmpty()) {
+            obj.set("atUserIds", ids);
+            if (atNamesRaw instanceof JSONObject names) {
+                JSONObject normalized = new JSONObject();
+                for (String id : ids) {
+                    Object value = names.get(id);
+                    if (value instanceof String s && !s.trim().isEmpty()
+                            && s.trim().length() <= MAX_AT_NAME_LENGTH) {
+                        normalized.set(id, s.trim());
+                    }
+                }
+                if (!normalized.isEmpty()) {
+                    obj.set("atNames", normalized);
+                }
+            }
+        }
+        if (Boolean.TRUE.equals(atAllRaw)) {
+            obj.set("atAll", true);
+        }
     }
 
     // 消息目标与内容校验：事务内执行，文件消息会在上传预处理前再执行一次
@@ -420,7 +555,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             throw new AppException("联系人类型无效");
         }
         if (!lookupTarget) {
-            return new MessageCheck(contactTypeEnum, messageTypeEnum, messageContent, contactId, null, null);
+            return new MessageCheck(contactTypeEnum, messageTypeEnum, messageContent, contactId, null, null, null);
         }
         // 判断当前用户和联系人是否是好友关系
         UserContact userContact = userContactMapper.findByUserIdAndContactId(senderUserId, contactId);
@@ -465,8 +600,13 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
                 throw new AppException("群聊状态异常");
             }
         }
+        Long minSendTime = contactTypeEnum == UserContactTypeEnum.GROUP
+                ? userContact.getCreateTime() : chatSessionUser.getClearTime();
+        if (minSendTime != null && minSendTime <= 0) {
+            minSendTime = null;
+        }
         return new MessageCheck(contactTypeEnum, messageTypeEnum, messageContent, contactId,
-                userContact, chatSessionUser.getSessionId());
+                userContact, chatSessionUser.getSessionId(), minSendTime);
     }
 
     private ChatMessageRes doSendMessage(SendMsgReq sendMsgReq, String senderUserId,
@@ -614,6 +754,8 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
             }
         }
         // 系统通知不能设置发送方id
+        chatMessage.setData(normalizeDataExtras(chatMessage.getData(), contactTypeEnum,
+                messageTypeEnum, check, senderUserId));
         if (messageTypeEnum != MessageTypeEnum.SYSTEM_NOTICE) {
             chatMessage.setSendUserId(senderUserId);
         }

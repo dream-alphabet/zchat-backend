@@ -13,6 +13,7 @@ import code.dream.zchat.entity.res.group.GetGroupSettingsRes;
 import code.dream.zchat.exception.AppException;
 import code.dream.zchat.mapper.*;
 import code.dream.zchat.service.IGroupService;
+import code.dream.zchat.service.GroupRoleGuard;
 import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.StringTools;
 import code.dream.zchat.utils.TransactionUtils;
@@ -54,6 +55,9 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     private final GroupFileMapper groupFileMapper;
     private final GroupFileFolderMapper groupFileFolderMapper;
     private final GroupFileUploadMapper groupFileUploadMapper;
+    private final GroupRoleGuard groupRoleGuard;
+    private final code.dream.zchat.mapper.UserMapper userMapper;
+    private final code.dream.zchat.mapper.GroupAdminMapper groupAdminMapper;
 
     @Override
     @Transactional
@@ -148,6 +152,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         res.setGroup(group);
         List<UserContactRes> groupMembers = userContactMapper.getGroupMembers(groupId);
         res.setMembers(groupMembers);
+        res.setAdminUserIds(groupRoleGuard.listAdminIds(groupId));
         return res;
     }
 
@@ -203,6 +208,8 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         chatSessionUserMapper.deleteSessionUser(currUserId, groupId);
         // 删除所有群聊申请
         userContactApplyMapper.deleteByGroupId(groupId);
+        // 清理群管理员
+        groupRoleGuard.deleteAdmins(groupId);
         // 清理群文件与文件夹记录，共享 chat_file/磁盘由孤儿清理回收
         groupFileMapper.deleteByGroupId(groupId);
         groupFileFolderMapper.deleteByGroupId(groupId);
@@ -224,11 +231,16 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
             throw new AppException("群聊不存在");
         }
         String currUserId = UserContextUtils.getUser().getUserId();
-        if (!currUserId.equals(group.getGroupOwnerId())) {
-            throw new AppException("只有群主才可以修改");
+        boolean owner = currUserId.equals(group.getGroupOwnerId());
+        boolean admin = !owner && groupRoleGuard.isAdminForShare(groupId, currUserId);
+        if (!owner && !admin) {
+            throw new AppException("只有群主或管理员才可以操作");
         }
         String groupName = updateGroupReq.getGroupName();
         String groupNotice = updateGroupReq.getGroupNotice();
+        if (!owner && groupName != null) {
+            throw new AppException("只有群主才可以修改群名称");
+        }
         boolean nameProvided = !StringTools.isEmpty(groupName);
         boolean noticeProvided = groupNotice != null;
         if (!nameProvided && !noticeProvided) {
@@ -270,18 +282,152 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         // 新增系统通知：群主修改群名称为xxx
         if (updateName) {
             String messageContent = "群主修改群名称为\"" + groupName + "\"";
-            ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, "", group, messageContent);
+            ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, currUserId, group, messageContent);
             messageList.add(msg);
         }
         // 新增系统通知：群主修改或清空了群公告
         if (updateNotice) {
-            String messageContent = StringTools.isEmpty(newNotice) ? "群主清空了群公告" : "群主修改了群公告";
-            ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, "", group, messageContent);
+            String roleName = owner ? "群主" : "管理员";
+            String messageContent = StringTools.isEmpty(newNotice)
+                    ? roleName + "清空了群公告" : roleName + "修改了群公告";
+            ChatMessageRes msg = insertGroupSystemMsg(groupId, sessionId, currUserId, group, messageContent);
             messageList.add(msg);
         }
         // 通知群成员（只改公告时请求里的 groupName 为空，推送沿用当前群名）
         String pushGroupName = updateName ? groupName : group.getGroupName();
         TransactionUtils.afterCommit(() -> channelContextUtils.updateGroup(groupId, sessionId, pushGroupName, messageList));
+    }
+
+    @Override
+    @Transactional
+    public void setAdmin(String groupId, String userId) {
+        Group group = lockNormalGroup(groupId);
+        String currUserId = UserContextUtils.getUser().getUserId();
+        requireOwner(group, currUserId);
+        if (userId.equals(group.getGroupOwnerId())) {
+            throw new AppException("群主不能设为管理员");
+        }
+        if (groupRoleGuard.findActiveMemberForShare(groupId, userId) == null) {
+            throw new AppException("对方不是该群成员");
+        }
+        List<String> adminIds = groupRoleGuard.listAdminIdsForShare(groupId);
+        if (adminIds.contains(userId)) {
+            return;
+        }
+        if (adminIds.size() >= 5) {
+            throw new AppException("管理员最多 5 人");
+        }
+        GroupAdmin admin = new GroupAdmin()
+                .setGroupId(groupId)
+                .setUserId(userId)
+                .setCreateTime(System.currentTimeMillis());
+        groupAdminMapper.insert(admin);
+        notifyGroup(group, currUserId, getNickname(userId) + " 已被群主设为管理员");
+    }
+
+    @Override
+    @Transactional
+    public void removeAdmin(String groupId, String userId) {
+        Group group = lockNormalGroup(groupId);
+        String currUserId = UserContextUtils.getUser().getUserId();
+        requireOwner(group, currUserId);
+        if (!groupRoleGuard.listAdminIdsForShare(groupId).contains(userId)) {
+            throw new AppException("该成员不是管理员");
+        }
+        groupRoleGuard.deleteAdmin(groupId, userId);
+        notifyGroup(group, currUserId, getNickname(userId) + " 的管理员身份已被取消");
+    }
+
+    @Override
+    @Transactional
+    public void removeMember(String groupId, String userId) {
+        Group group = lockNormalGroup(groupId);
+        String currUserId = UserContextUtils.getUser().getUserId();
+        boolean owner = groupRoleGuard.isOwner(group, currUserId);
+        boolean admin = !owner && groupRoleGuard.isAdminForShare(groupId, currUserId);
+        if (!owner && !admin) {
+            throw new AppException("只有群主或管理员才可以操作");
+        }
+        if (userId.equals(currUserId)) {
+            throw new AppException("不能移出自己");
+        }
+        if (userId.equals(group.getGroupOwnerId())) {
+            throw new AppException("不能移出群主");
+        }
+        List<String> adminIds = groupRoleGuard.listAdminIdsForShare(groupId);
+        if (!owner && adminIds.contains(userId)) {
+            throw new AppException("管理员不能移出其他管理员");
+        }
+        if (groupRoleGuard.findActiveMemberForShare(groupId, userId) == null) {
+            throw new AppException("对方不是该群成员");
+        }
+        String noticeContent = getNickname(userId)
+                + (owner ? " 已被群主移出群聊" : " 已被管理员移出群聊");
+        groupRoleGuard.deleteAdmin(groupId, userId);
+        userContactMapper.updateUserContactStatus(userId, groupId, UserContactStatusEnum.DELETE.getStatus());
+        chatSessionUserMapper.deleteSessionUser(userId, groupId);
+        String sessionId = StringTools.getGroupChatSessionId(groupId);
+        ChatMessageRes notice = insertGroupSystemMsg(groupId, sessionId, currUserId, group, noticeContent);
+        String groupName = group.getGroupName();
+        TransactionUtils.afterCommit(() -> {
+            FileController.evictUser(userId);
+            channelContextUtils.removeFromGroup(userId, groupId);
+            channelContextUtils.sendDeleteContact(userId, groupId, UserContactTypeEnum.GROUP.getType());
+            channelContextUtils.updateGroup(groupId, sessionId, groupName, List.of(notice));
+        });
+    }
+
+    @Override
+    @Transactional
+    public void transferOwner(String groupId, String userId) {
+        Group group = lockNormalGroup(groupId);
+        String currUserId = UserContextUtils.getUser().getUserId();
+        requireOwner(group, currUserId);
+        if (userId.equals(currUserId)) {
+            throw new AppException("群主不能转让给自己");
+        }
+        if (groupRoleGuard.findActiveMemberForShare(groupId, userId) == null) {
+            throw new AppException("对方不是该群成员");
+        }
+        LambdaUpdateWrapper<Group> updateWrapper = new LambdaUpdateWrapper<>();
+        updateWrapper.set(Group::getGroupOwnerId, userId);
+        updateWrapper.eq(Group::getGroupId, groupId);
+        update(updateWrapper);
+        groupRoleGuard.deleteAdmin(groupId, userId);
+        notifyGroup(group, currUserId, getNickname(userId) + " 已成为新群主");
+    }
+
+    private Group lockNormalGroup(String groupId) {
+        Group group = baseMapper.selectByIdForUpdate(groupId);
+        if (group == null) {
+            throw new AppException("群聊不存在");
+        }
+        if (!GroupStatusEnum.NORMAL.getStatus().equals(group.getStatus())) {
+            throw new AppException("群聊已解散");
+        }
+        return group;
+    }
+
+    private void requireOwner(Group group, String currUserId) {
+        if (!groupRoleGuard.isOwner(group, currUserId)) {
+            throw new AppException("只有群主才可以操作");
+        }
+    }
+
+    private String getNickname(String userId) {
+        User user = userMapper.selectById(userId);
+        if (user == null || StringTools.isEmpty(user.getNickname())) {
+            return userId;
+        }
+        return user.getNickname();
+    }
+
+    private void notifyGroup(Group group, String operatorId, String content) {
+        String sessionId = StringTools.getGroupChatSessionId(group.getGroupId());
+        ChatMessageRes notice = insertGroupSystemMsg(group.getGroupId(), sessionId, operatorId, group, content);
+        String groupName = group.getGroupName();
+        TransactionUtils.afterCommit(() -> channelContextUtils.updateGroup(
+                group.getGroupId(), sessionId, groupName, List.of(notice)));
     }
 
     // 插入群聊系统通知消息

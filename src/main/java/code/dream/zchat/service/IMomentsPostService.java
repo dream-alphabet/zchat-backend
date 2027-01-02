@@ -36,4 +36,9 @@ public interface IMomentsPostService extends IService<MomentsPost> {
      * @param req 背景图片
      */
     void updateBackground(UpdateBackgroundReq req);
+
+    /**
+     * 删除自己发布的朋友圈动态（软删并清理媒体、点赞、评论）
+     */
+    void deletePost(Integer postId, String userId);
 }

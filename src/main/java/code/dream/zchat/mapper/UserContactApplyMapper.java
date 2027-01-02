@@ -18,12 +18,12 @@ import org.apache.ibatis.annotations.Select;
  * @since 2026-02-13
  */
 public interface UserContactApplyMapper extends BaseMapper<UserContactApply> {
-    IPage<ContactApplyRes> getApplyList(Page<?> page, @Param("receiveUserId") String receiveUserId);
+    IPage<ContactApplyRes> getApplyList(Page<?> page, @Param("userId") String userId);
 
     ContactApplyRes getContactApplyById(@Param("applyId") Integer applyId);
 
     code.dream.zchat.websocket.entity.UnreadCountDO getUnreadCountWithCursor(
-            @Param("receiveUserId") String receiveUserId,
+            @Param("userId") String userId,
             @Param("lastOffTime") Long lastOffTime,
             @Param("lastApplyId") Long lastApplyId);
 

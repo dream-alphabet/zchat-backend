@@ -20,6 +20,7 @@ import code.dream.zchat.entity.res.moments.MomentsPostCountRes;
 import code.dream.zchat.entity.res.moments.MomentsPostRes;
 import code.dream.zchat.entity.res.moments.MomentsTimelineRes;
 import code.dream.zchat.exception.AppException;
+import code.dream.zchat.controller.FileController;
 import code.dream.zchat.mapper.MomentsCommentMapper;
 import code.dream.zchat.mapper.MomentsLikeMapper;
 import code.dream.zchat.mapper.MomentsMediaMapper;
@@ -31,13 +32,16 @@ import code.dream.zchat.service.IMomentsPostService;
 import code.dream.zchat.utils.FileTools;
 import code.dream.zchat.utils.RedisUtils;
 import code.dream.zchat.utils.StringTools;
+import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
 import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
@@ -322,6 +326,32 @@ public class MomentsPostServiceImpl extends ServiceImpl<MomentsPostMapper, Momen
         // 保存背景图片（转jpg，按userId命名）
         FileTools.saveAvatar(req.getBackground(), userId, appConfigProperties.getFileFolder() + "/" + MOMENTS_BACKGROUND_FOLDER);
         channelContextUtils.broadcastProfileUpdate(userId);
+    }
+
+    @Override
+    @Transactional
+    public void deletePost(Integer postId, String userId) {
+        MomentsPost post = baseMapper.selectByIdForUpdate(postId);
+        if (post == null || !Integer.valueOf(0).equals(post.getStatus())) {
+            throw new AppException("动态不存在");
+        }
+        if (!post.getUserId().equals(userId)) {
+            throw new AppException("无权限删除此动态");
+        }
+        List<MomentsMedia> mediaList = momentsMediaMapper.selectList(
+                new LambdaQueryWrapper<MomentsMedia>().eq(MomentsMedia::getPostId, postId));
+        post.setStatus(-1);
+        baseMapper.updateById(post);
+        momentsMediaMapper.delete(new LambdaQueryWrapper<MomentsMedia>().eq(MomentsMedia::getPostId, postId));
+        momentsLikeMapper.delete(new LambdaQueryWrapper<MomentsLike>().eq(MomentsLike::getPostId, postId));
+        momentsCommentMapper.update(null, new LambdaUpdateWrapper<MomentsComment>()
+                .eq(MomentsComment::getPostId, postId)
+                .eq(MomentsComment::getStatus, 0)
+                .set(MomentsComment::getStatus, -1));
+        if (mediaList != null && !mediaList.isEmpty()) {
+            List<Integer> fileIds = mediaList.stream().map(MomentsMedia::getFileId).toList();
+            TransactionUtils.afterCommit(() -> fileIds.forEach(FileController::evictFile));
+        }
     }
 
     /**

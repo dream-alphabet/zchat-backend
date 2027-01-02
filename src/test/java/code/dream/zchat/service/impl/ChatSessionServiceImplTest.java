@@ -1387,4 +1387,255 @@ class ChatSessionServiceImplTest {
         contact.setStatus(status);
         return contact;
     }
+
+    // ===== 引用回复与 @ 提及 =====
+
+    private void mockGroupSend(String senderId, String groupId) {
+        UserContact senderGroup = new UserContact();
+        senderGroup.setUserId(senderId);
+        senderGroup.setContactId(groupId);
+        senderGroup.setContactType(1);
+        senderGroup.setStatus(1);
+        senderGroup.setCreateTime(1000L);
+        lenient().when(userContactMapper.findByUserIdAndContactId(senderId, groupId)).thenReturn(senderGroup);
+        ChatSessionUser su = new ChatSessionUser();
+        su.setSessionId("sg1");
+        lenient().when(chatSessionUserMapper.selectOne(any())).thenReturn(su);
+        Group group = new Group();
+        group.setGroupId(groupId);
+        group.setStatus(GroupStatusEnum.NORMAL.getStatus());
+        lenient().when(groupMapper.selectById(groupId)).thenReturn(group);
+        User sender = new User();
+        sender.setUserId(senderId);
+        sender.setNickname("sender");
+        lenient().when(userMapper.selectById(senderId)).thenReturn(sender);
+    }
+
+    private SendMsgReq textReq(String contactId, int contactType, String content, String data) {
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId(contactId);
+        req.setContactType(contactType);
+        req.setMessageType(MessageTypeEnum.TEXT.getType());
+        req.setMessageContent(content);
+        req.setData(data);
+        return req;
+    }
+
+    private ChatMessageRes sourceMessage(long id, String sessionId, String content, int status, long sendTime) {
+        ChatMessageRes res = new ChatMessageRes();
+        res.setMessageId(id);
+        res.setSessionId(sessionId);
+        res.setMessageType(MessageTypeEnum.TEXT.getType());
+        res.setMessageContent(content);
+        res.setSendUserId("U2");
+        res.setSendUserNickname("张三");
+        res.setSendTime(sendTime);
+        res.setStatus(status);
+        return res;
+    }
+
+    private ChatMessage captureInserted() {
+        ArgumentCaptor<ChatMessage> captor = ArgumentCaptor.forClass(ChatMessage.class);
+        verify(chatMessageMapper).insert(captor.capture());
+        return captor.getValue();
+    }
+
+    @Test
+    void replySnapshotGeneratedFromServerMessage() {
+        mockFriendAndSession("U1", "U2");
+        String sessionId = userSessionId("U1", "U2");
+        when(chatMessageMapper.selectChatMessageById(55L, "U1"))
+                .thenReturn(sourceMessage(55, sessionId, "x".repeat(120), MessageStatusEnum.SENT.getStatus(), 2000L));
+
+        service.sendMessage(textReq("U2", 0, "回复你", "{\"reply\":{\"messageId\":55}}"), "U1");
+
+        ChatMessage inserted = captureInserted();
+        cn.hutool.json.JSONObject data = cn.hutool.json.JSONUtil.parseObj(inserted.getData());
+        cn.hutool.json.JSONObject reply = data.getJSONObject("reply");
+        assertThat(reply.getLong("messageId")).isEqualTo(55L);
+        assertThat(reply.getStr("sendUserId")).isEqualTo("U2");
+        assertThat(reply.getStr("sendUserName")).isEqualTo("张三");
+        assertThat(reply.getInt("messageType")).isEqualTo(0);
+        assertThat(reply.getStr("content")).hasSize(100);
+    }
+
+    @Test
+    void replyWithClientForgedSnapshotOverwritten() {
+        mockFriendAndSession("U1", "U2");
+        String sessionId = userSessionId("U1", "U2");
+        when(chatMessageMapper.selectChatMessageById(55L, "U1"))
+                .thenReturn(sourceMessage(55, sessionId, "原文", MessageStatusEnum.SENT.getStatus(), 2000L));
+
+        service.sendMessage(textReq("U2", 0, "回复你",
+                "{\"reply\":{\"messageId\":55,\"content\":\"伪造\",\"sendUserName\":\"假名\"}}"), "U1");
+
+        ChatMessage inserted = captureInserted();
+        cn.hutool.json.JSONObject reply =
+                cn.hutool.json.JSONUtil.parseObj(inserted.getData()).getJSONObject("reply");
+        assertThat(reply.getStr("content")).isEqualTo("原文");
+        assertThat(reply.getStr("sendUserName")).isEqualTo("张三");
+    }
+
+    @Test
+    void replyMalformedRejected() {
+        mockFriendAndSession("U1", "U2");
+
+        assertThatThrownBy(() -> service.sendMessage(
+                textReq("U2", 0, "回复你", "{\"reply\":{\"messageId\":\"abc\"}}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("引用的消息不存在或已撤回");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void replyToMessageInOtherSessionRejected() {
+        mockFriendAndSession("U1", "U2");
+        when(chatMessageMapper.selectChatMessageById(55L, "U1"))
+                .thenReturn(sourceMessage(55, "other-session", "原文", MessageStatusEnum.SENT.getStatus(), 2000L));
+
+        assertThatThrownBy(() -> service.sendMessage(
+                textReq("U2", 0, "回复你", "{\"reply\":{\"messageId\":55}}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("引用的消息不存在或已撤回");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void replyToRecalledMessageRejected() {
+        mockFriendAndSession("U1", "U2");
+        String sessionId = userSessionId("U1", "U2");
+        when(chatMessageMapper.selectChatMessageById(55L, "U1"))
+                .thenReturn(sourceMessage(55, sessionId, "原文", MessageStatusEnum.RECALLED.getStatus(), 2000L));
+
+        assertThatThrownBy(() -> service.sendMessage(
+                textReq("U2", 0, "回复你", "{\"reply\":{\"messageId\":55}}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("引用的消息不存在或已撤回");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void replyToSystemNoticeRejected() {
+        mockFriendAndSession("U1", "U2");
+        String sessionId = userSessionId("U1", "U2");
+        ChatMessageRes notice = sourceMessage(55, sessionId, "系统消息", MessageStatusEnum.SENT.getStatus(), 2000L);
+        notice.setMessageType(MessageTypeEnum.SYSTEM_NOTICE.getType());
+        when(chatMessageMapper.selectChatMessageById(55L, "U1")).thenReturn(notice);
+
+        assertThatThrownBy(() -> service.sendMessage(
+                textReq("U2", 0, "回复你", "{\"reply\":{\"messageId\":55}}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("引用的消息不存在或已撤回");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void replyToMessageBeforeGroupJoinRejected() {
+        mockGroupSend("U1", "G1");
+        when(chatMessageMapper.selectChatMessageById(55L, "U1"))
+                .thenReturn(sourceMessage(55, "sg1", "入群前的消息", MessageStatusEnum.SENT.getStatus(), 500L));
+
+        assertThatThrownBy(() -> service.sendMessage(
+                textReq("G1", 1, "回复你", "{\"reply\":{\"messageId\":55}}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("引用的消息不存在或已撤回");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void mentionValidGroupMembersStored() {
+        mockGroupSend("U1", "G1");
+        mockGroupMember("U2", "G1", 1);
+        mockGroupMember("U3", "G1", 1);
+
+        service.sendMessage(textReq("G1", 1, "@张三 @李四 看这里",
+                "{\"atUserIds\":[\"U2\",\"U3\",\"U2\"],\"atNames\":{\"U2\":\"张三\",\"U3\":\"李四\"},\"atAll\":true}"), "U1");
+
+        ChatMessage inserted = captureInserted();
+        cn.hutool.json.JSONObject data = cn.hutool.json.JSONUtil.parseObj(inserted.getData());
+        assertThat(data.getJSONArray("atUserIds")).hasSize(2).containsExactly("U2", "U3");
+        assertThat(data.getJSONObject("atNames").getStr("U2")).isEqualTo("张三");
+        assertThat(data.getBool("atAll")).isTrue();
+    }
+
+    private void mockGroupMember(String memberId, String groupId, int status) {
+        UserContact member = new UserContact();
+        member.setUserId(memberId);
+        member.setContactId(groupId);
+        member.setContactType(1);
+        member.setStatus(status);
+        lenient().when(userContactMapper.findByUserIdAndContactId(memberId, groupId)).thenReturn(member);
+    }
+
+    @Test
+    void mentionNonMemberRejected() {
+        mockGroupSend("U1", "G1");
+
+        assertThatThrownBy(() -> service.sendMessage(
+                textReq("G1", 1, "@U9 hi", "{\"atUserIds\":[\"U9\"]}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("被@的用户不在群聊中");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void mentionOverLimitRejected() {
+        mockGroupSend("U1", "G1");
+        StringBuilder ids = new StringBuilder("[");
+        for (int i = 0; i < 21; i++) {
+            if (i > 0) ids.append(',');
+            ids.append("\"U").append(i + 2).append("\"");
+        }
+        ids.append(']');
+
+        assertThatThrownBy(() -> service.sendMessage(
+                textReq("G1", 1, "hi", "{\"atUserIds\":" + ids + "}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("提及用户无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void mentionInvalidElementRejected() {
+        mockGroupSend("U1", "G1");
+
+        assertThatThrownBy(() -> service.sendMessage(
+                textReq("G1", 1, "hi", "{\"atUserIds\":[\"U2\",3]}"), "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("提及用户无效");
+        verify(chatMessageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void mentionFieldsStrippedForSingleChat() {
+        mockFriendAndSession("U1", "U2");
+
+        service.sendMessage(textReq("U2", 0, "hi",
+                "{\"atUserIds\":[\"U2\"],\"atNames\":{\"U2\":\"张三\"},\"atAll\":true}"), "U1");
+
+        ChatMessage inserted = captureInserted();
+        cn.hutool.json.JSONObject data = cn.hutool.json.JSONUtil.parseObj(inserted.getData());
+        assertThat(data.containsKey("atUserIds")).isFalse();
+        assertThat(data.containsKey("atNames")).isFalse();
+        assertThat(data.containsKey("atAll")).isFalse();
+    }
+
+    @Test
+    void mentionFieldsStrippedForNonTextMessage() {
+        mockFriendAndSession("U1", "U2");
+        SendMsgReq req = new SendMsgReq();
+        req.setContactId("U2");
+        req.setContactType(0);
+        req.setMessageType(MessageTypeEnum.PERSONAL_CARD.getType());
+        req.setMessageContent("[名片]");
+        req.setData("{\"userId\":\"U2\",\"atUserIds\":[\"U2\"],\"atAll\":true}");
+
+        service.sendMessage(req, "U1");
+
+        ChatMessage inserted = captureInserted();
+        cn.hutool.json.JSONObject data = cn.hutool.json.JSONUtil.parseObj(inserted.getData());
+        assertThat(data.getStr("userId")).isEqualTo("U2");
+        assertThat(data.containsKey("atUserIds")).isFalse();
+        assertThat(data.containsKey("atAll")).isFalse();
+    }
 }

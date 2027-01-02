@@ -53,4 +53,12 @@ class MomentsControllerTest {
         assertThat(result).isNotNull();
         verify(momentsCommentService).getCommentList(1, "U1", 1, 50);
     }
+
+    @Test
+    void deletePostDelegatesOwner() {
+        Result<Boolean> result = controller.deletePost(3);
+
+        assertThat(result).isNotNull();
+        verify(momentsPostService).deletePost(3, "U1");
+    }
 }

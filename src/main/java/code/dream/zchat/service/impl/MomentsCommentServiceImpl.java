@@ -14,7 +14,10 @@ import code.dream.zchat.mapper.UserContactMapper;
 import code.dream.zchat.mapper.UserMapper;
 import code.dream.zchat.service.IMomentsCommentService;
 import code.dream.zchat.service.MomentsVisibility;
+import code.dream.zchat.utils.StringTools;
+import code.dream.zchat.utils.TransactionUtils;
 import code.dream.zchat.utils.UserContextUtils;
+import code.dream.zchat.websocket.utils.ChannelContextUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -44,6 +47,7 @@ public class MomentsCommentServiceImpl extends ServiceImpl<MomentsCommentMapper,
     private final UserMapper userMapper;
     private final MomentsPostMapper momentsPostMapper;
     private final UserContactMapper userContactMapper;
+    private final ChannelContextUtils channelContextUtils;
 
     // 校验动态存在、未删除且当前用户可互动（作者或好友且可见）；lock=true 时锁定动态行
     private MomentsPost checkInteractablePost(Integer postId, String userId, boolean lock) {
@@ -126,7 +130,31 @@ public class MomentsCommentServiceImpl extends ServiceImpl<MomentsCommentMapper,
         res.setContent(comment.getContent());
         res.setCreateTime(comment.getCreateTime());
 
+        // 事务提交后再推送互动提醒：作者收到评论，被回复人（非作者本人）收到回复
+        if (post.getUserId() != null && !post.getUserId().equals(userId)) {
+            pushInteraction(post.getUserId(), "comment", postId, userId, nickname, comment.getContent());
+        }
+        if (replyToUserId != null && !replyToUserId.isEmpty()
+                && !replyToUserId.equals(userId) && !replyToUserId.equals(post.getUserId())) {
+            pushInteraction(replyToUserId, "reply", postId, userId, nickname, comment.getContent());
+        }
+
         return res;
+    }
+
+    private void pushInteraction(String toUserId, String action, Integer postId, String actorId,
+                                 String nickname, String content) {
+        String raw = content == null ? "" : content;
+        String preview = raw.codePointCount(0, raw.length()) > 100
+                ? StringTools.substringByCodePoints(raw, 100) : raw;
+        cn.hutool.json.JSONObject payload = new cn.hutool.json.JSONObject();
+        payload.set("action", action);
+        payload.set("postId", postId);
+        payload.set("userId", actorId);
+        payload.set("nickname", nickname == null ? "" : nickname);
+        payload.set("content", preview);
+        payload.set("createTime", System.currentTimeMillis());
+        TransactionUtils.afterCommit(() -> channelContextUtils.sendMomentsInteraction(toUserId, payload));
     }
 
     @Override

@@ -417,4 +417,72 @@ class MomentsPostServiceImplTest {
         assertThat(res.getCreateTime()).isNotNull();
         assertThat(res.getContent()).isEqualTo("hello");
     }
+
+    private void initMomentsTableInfo() {
+        org.apache.ibatis.builder.MapperBuilderAssistant assistant =
+                new org.apache.ibatis.builder.MapperBuilderAssistant(
+                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), "");
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, MomentsPost.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, MomentsMedia.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, MomentsLike.class);
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(assistant, MomentsComment.class);
+    }
+
+    @Test
+    void deletePostSoftDeletesAndCleansRelations() {
+        initMomentsTableInfo();
+        MomentsPost post = new MomentsPost();
+        post.setId(3);
+        post.setUserId("U1");
+        post.setStatus(0);
+        when(momentsPostMapper.selectByIdForUpdate(3)).thenReturn(post);
+        MomentsMedia media = new MomentsMedia();
+        media.setPostId(3);
+        media.setFileId(7001);
+        when(momentsMediaMapper.selectList(any())).thenReturn(List.of(media));
+
+        service.deletePost(3, "U1");
+
+        ArgumentCaptor<MomentsPost> captor = ArgumentCaptor.forClass(MomentsPost.class);
+        verify(momentsPostMapper).updateById(captor.capture());
+        assertThat(captor.getValue().getStatus()).isEqualTo(-1);
+        verify(momentsMediaMapper).delete(any());
+        verify(momentsLikeMapper).delete(any());
+        verify(momentsCommentMapper).update(org.mockito.ArgumentMatchers.isNull(), any());
+    }
+
+    @Test
+    void deletePostByNonOwnerRejected() {
+        initMomentsTableInfo();
+        MomentsPost post = new MomentsPost();
+        post.setId(3);
+        post.setUserId("U2");
+        post.setStatus(0);
+        when(momentsPostMapper.selectByIdForUpdate(3)).thenReturn(post);
+
+        assertThatThrownBy(() -> service.deletePost(3, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("无权限删除此动态");
+        verify(momentsPostMapper, never()).updateById(any(MomentsPost.class));
+        verify(momentsMediaMapper, never()).delete(any());
+    }
+
+    @Test
+    void deletePostMissingOrDeletedRejected() {
+        initMomentsTableInfo();
+        when(momentsPostMapper.selectByIdForUpdate(3)).thenReturn(null);
+        assertThatThrownBy(() -> service.deletePost(3, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("动态不存在");
+
+        MomentsPost deleted = new MomentsPost();
+        deleted.setId(4);
+        deleted.setUserId("U1");
+        deleted.setStatus(-1);
+        when(momentsPostMapper.selectByIdForUpdate(4)).thenReturn(deleted);
+        assertThatThrownBy(() -> service.deletePost(4, "U1"))
+                .isInstanceOf(AppException.class)
+                .hasMessage("动态不存在");
+        verify(momentsPostMapper, never()).updateById(any(MomentsPost.class));
+    }
 }

@@ -30,7 +30,11 @@
     <select id="getUnreadCountWithCursors" resultType="code.dream.zchat.websocket.entity.UnreadCountDO">
         SELECT cm.session_id,
                COUNT(cm.message_id) AS unread_count,
-               MAX(cm.message_id) AS last_message_id
+               MAX(cm.message_id) AS last_message_id,
+               MAX(CASE WHEN cm.contact_type = 1
+                   AND (JSON_UNQUOTE(JSON_EXTRACT(cm.data, '$.atAll')) = 'true'
+                        OR JSON_CONTAINS(JSON_EXTRACT(cm.data, '$.atUserIds'), JSON_QUOTE(#{userId})))
+                 THEN 1 ELSE 0 END) AS at_me
         FROM chat_message cm
         JOIN chat_session_user csu ON csu.session_id = cm.session_id AND csu.user_id = #{userId}
         LEFT JOIN user_contact uc ON cm.contact_type = 1

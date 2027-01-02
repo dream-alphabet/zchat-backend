@@ -23,6 +23,10 @@ public interface UserContactMapper extends BaseMapper<UserContact> {
     @Select("select * from user_contact where user_id = #{userId} and contact_id = #{contactId} for update")
     UserContact findByUserIdAndContactIdForUpdate(@Param("userId") String userId, @Param("contactId") String contactId);
 
+    @Select("select * from user_contact where user_id = #{userId} and contact_id = #{groupId} "
+            + "and contact_type = 1 and status = 1 for share")
+    UserContact findActiveGroupMemberForShare(@Param("userId") String userId, @Param("groupId") String groupId);
+
     List<UserContactRes> getUserContactList(String userId, Integer contactType);
 
     List<UserContactRes> getBlockedUserList(String userId);

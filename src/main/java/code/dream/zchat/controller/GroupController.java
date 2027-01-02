@@ -1,6 +1,7 @@
 package code.dream.zchat.controller;
 
 import code.dream.zchat.entity.req.group.CreateGroupReq;
+import code.dream.zchat.entity.req.group.GroupMemberReq;
 import code.dream.zchat.entity.req.group.UpdateGroupReq;
 import code.dream.zchat.entity.res.common.Result;
 import code.dream.zchat.entity.res.contact.UserContactRes;
@@ -73,6 +74,50 @@ public class GroupController {
             @Valid @RequestBody UpdateGroupReq updateGroupReq
     ) {
         groupService.updateGroup(groupId, updateGroupReq);
+        return Result.success("success");
+    }
+
+    @PostMapping("/admin/set/{groupId}")
+    @Operation(summary = "任命群管理员")
+    @RateLimit(action = "group:manage", limit = 30)
+    public Result<String> setAdmin(
+            @Schema(description = "群聊id") @PathVariable String groupId,
+            @Valid @RequestBody GroupMemberReq groupMemberReq
+    ) {
+        groupService.setAdmin(groupId, groupMemberReq.getUserId());
+        return Result.success("success");
+    }
+
+    @PostMapping("/admin/remove/{groupId}")
+    @Operation(summary = "撤销群管理员")
+    @RateLimit(action = "group:manage", limit = 30)
+    public Result<String> removeAdmin(
+            @Schema(description = "群聊id") @PathVariable String groupId,
+            @Valid @RequestBody GroupMemberReq groupMemberReq
+    ) {
+        groupService.removeAdmin(groupId, groupMemberReq.getUserId());
+        return Result.success("success");
+    }
+
+    @PostMapping("/member/remove/{groupId}")
+    @Operation(summary = "移出群成员")
+    @RateLimit(action = "group:manage", limit = 30)
+    public Result<String> removeMember(
+            @Schema(description = "群聊id") @PathVariable String groupId,
+            @Valid @RequestBody GroupMemberReq groupMemberReq
+    ) {
+        groupService.removeMember(groupId, groupMemberReq.getUserId());
+        return Result.success("success");
+    }
+
+    @PostMapping("/transfer/{groupId}")
+    @Operation(summary = "转让群主")
+    @RateLimit(action = "group:transfer", limit = 10)
+    public Result<String> transferOwner(
+            @Schema(description = "群聊id") @PathVariable String groupId,
+            @Valid @RequestBody GroupMemberReq groupMemberReq
+    ) {
+        groupService.transferOwner(groupId, groupMemberReq.getUserId());
         return Result.success("success");
     }
 }
